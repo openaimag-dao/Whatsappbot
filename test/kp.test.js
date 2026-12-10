@@ -188,6 +188,7 @@ test('продавец по умолчанию — ИП Bereke с реквизи
   assert.equal(b.bank, 'АО «Home Credit Bank» (ДБ АО «ForteBank»)');
   assert.equal(b.bik, 'INLMKZKA');
   assert.equal(b.iik, 'KZ53886A220121015657');
+  assert.equal(b.kbe, '19');
   for (const s of Object.values(config.sellers)) {
     assert.equal(s.phone, '+7 705 615-17-17');
     assert.equal(s.email, undefined);

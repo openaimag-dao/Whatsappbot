@@ -90,7 +90,7 @@ function buildSellers() {
     bank: env.BEREKE_BANK || 'АО «Home Credit Bank» (ДБ АО «ForteBank»)',
     bik: env.BEREKE_BIK || 'INLMKZKA',
     iik: env.BEREKE_IIK || 'KZ53886A220121015657',
-    kbe: env.BEREKE_KBE || '',
+    kbe: env.BEREKE_KBE || '19',
     knp: env.BEREKE_KNP || '710',
     stampPath: env.BEREKE_STAMP_PATH || new URL('../templates/assets/stamp_bereke.png', import.meta.url).pathname,
   };
