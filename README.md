@@ -70,10 +70,14 @@ npm run import
 
 ## КП, счёт и ekt.kz
 
-- Печать с подписью — PNG с прозрачным фоном по пути `STAMP_PATH` (по умолчанию `templates/assets/stamp_sign.png`, в git не хранится).
-- Реквизиты продавца — `COMPANY_*` в `.env` (по умолчанию ИП «AIMAG»).
+- Продавец — `SELLER`: `bereke` (ИП Bereke, по умолчанию) или `aimag` (ИП «AIMAG»). Реквизиты обоих — в `src/config.js`,
+  отдельные поля можно переопределить через `COMPANY_*`. В КП и счёте из контактов только телефон +7 705 615-17-17.
+- Печать с подписью — PNG с прозрачным фоном: `STAMP_PATH_BEREKE` / `STAMP_PATH_AIMAG`
+  (по умолчанию `templates/assets/stamp_bereke.png` и `stamp_sign.png`, в git не хранятся).
 - Поиск на ekt.kz работает при заданном `FIRECRAWL_API_KEY` ([firecrawl.dev](https://firecrawl.dev)): выдача сайта подгружается скриптом.
 - Правила цены: `EKT_UNDERCUT` (0.05), `EKT_DISCOUNT` (0.2), `EKT_DISCOUNT_BY_CATEGORY`, `MIN_MARGIN` (0.1).
+- Порядок поиска: каталог aimag.kz → ekt.kz → «уточним у поставщиков». В спецификации позиция, для которой
+  в каталоге нашлись только непохожие товары, тоже ищется на ekt.kz.
 
 ## Заявки
 

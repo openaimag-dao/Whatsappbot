@@ -27,8 +27,8 @@ export function totals(lines) {
   return { total, vat, net: round2(total - vat) };
 }
 
-function newDoc() {
-  const doc = new PDFDocument({ size: 'A4', margin: 40, info: { Producer: 'AIMAG', Creator: 'AIMAG КП-бот' } });
+function newDoc(company) {
+  const doc = new PDFDocument({ size: 'A4', margin: 40, info: { Producer: company.name, Creator: 'КП-бот' } });
   doc.registerFont('R', FONT_R);
   doc.registerFont('B', FONT_B);
   doc.font('R').fillColor(INK);
@@ -93,6 +93,22 @@ function table(doc, x, y, cols, rows, { border = false, headFill = NAVY, headCol
   return y;
 }
 
+// Телефон не переносится по строкам.
+const nobreak = (text) => text.replace(/ /g, '\u00a0');
+
+// Контакты продавца в шапке КП — только телефон, без email и сайта.
+export const sellerContacts = (company) => [`${company.name} · ${company.idLabel} ${company.id}`, company.address, company.phone].join('\n');
+
+// Логотип-надпись: части через одну — основным и акцентным цветом (['AIM', 'A', 'G']).
+function logo(doc, parts, x, y) {
+  doc.font('B').fontSize(24);
+  parts.forEach((part, i) => {
+    doc.fillColor(i % 2 ? GOLD : NAVY);
+    if (i === 0) doc.text(part, x, y, { continued: i < parts.length - 1 });
+    else doc.text(part, { continued: i < parts.length - 1 });
+  });
+}
+
 function stamp(doc, company, x, y, width = 150) {
   if (company.stampPath && fs.existsSync(company.stampPath)) {
     doc.image(company.stampPath, x, y, { width });
@@ -102,17 +118,17 @@ function stamp(doc, company, x, y, width = 150) {
 // Коммерческое предложение.
 // kp: { number, date, validUntil, buyer: { name, bin?, address? }, lines: [{ title, qty, unit, priceVat, status: 'stock'|'order', leadTime? }], pending?: [названия позиций, которые уточняются] }
 export async function renderKP(kp, company) {
-  const { doc, done } = newDoc();
+  const { doc, done } = newDoc(company);
   const L = 40;
   const W = 515;
 
   doc.rect(0, 0, 595.28, 16).fill(NAVY);
 
   // Шапка
-  doc.font('B').fontSize(24).fillColor(NAVY).text('AIM', L, 38, { continued: true }).fillColor(GOLD).text('A', { continued: true }).fillColor(NAVY).text('G');
+  logo(doc, company.logo || [company.name], L, 38);
   doc.font('R').fontSize(7.5).fillColor(MUTED).text('Кабельно-проводниковая продукция и электрооборудование', L, 68);
   doc.fontSize(7.5).fillColor('#3a4252').text(
-    [`${company.name} · ИИН ${company.iin}`, company.address, [company.phone, company.email].filter(Boolean).join(' · '), company.site].filter(Boolean).join('\n'),
+    sellerContacts(company),
     L + 280, 40, { width: W - 280, align: 'right', lineGap: 1.5 },
   );
 
@@ -123,7 +139,7 @@ export async function renderKP(kp, company) {
   const py = 142;
   const half = (W - 10) / 2;
   const buyer = [kp.buyer.bin ? `БИН/ИИН ${kp.buyer.bin}` : null, kp.buyer.address, kp.buyer.phone].filter(Boolean).join('\n');
-  const seller = `ИИН ${company.iin} · плательщик НДС\n${company.bank}, БИК ${company.bik}\nИИК ${company.iik}`;
+  const seller = `${company.idLabel} ${company.id} · плательщик НДС\n${company.bank}\nБИК ${company.bik} · ИИК ${company.iik}`;
   doc.font('R').fontSize(8.5);
   const ph = Math.max(doc.heightOfString(buyer, { width: half - 20 }), doc.heightOfString(seller, { width: half - 20 })) + 40;
   for (const [i, [label, name, body]] of [['ЗАКАЗЧИК', kp.buyer.name, buyer], ['ПОСТАВЩИК', company.name, seller]].entries()) {
@@ -227,7 +243,7 @@ export async function renderKP(kp, company) {
 // Счёт на оплату — по образцу счёта AIMAG.
 // inv: { number, date, buyer: { text }, contract?, lines: [{ title, code?, qty, unit, priceVat }] }
 export async function renderInvoice(inv, company) {
-  const { doc, done } = newDoc();
+  const { doc, done } = newDoc(company);
   const L = 40;
   const W = 515;
 
@@ -247,7 +263,7 @@ export async function renderInvoice(inv, company) {
   doc.moveTo(c[1], gy).lineTo(c[1], gy + rh * 2).stroke();
   doc.moveTo(c[2], gy).lineTo(c[2], gy + rh * 2).stroke();
   const cell = (text, x, y, w, opts = {}) => doc.font(opts.bold ? 'B' : 'R').fontSize(opts.size || 8.5).fillColor(INK).text(text, x + 5, y + 5, { width: w - 10, align: opts.align || 'left' });
-  cell(`Бенефициар:\n${company.name}\nИИН: ${company.iin}`, c[0], gy, c[1] - c[0]);
+  cell(`Бенефициар:\n${company.name}\n${company.idLabel}: ${company.id}`, c[0], gy, c[1] - c[0]);
   cell('ИИК', c[1], gy, c[2] - c[1], { bold: true, align: 'center' });
   cell(company.iik, c[1], gy + 20, c[2] - c[1], { bold: true, align: 'center' });
   cell('КБе', c[2], gy, c[3] - c[2], { bold: true, align: 'center' });
@@ -267,7 +283,7 @@ export async function renderInvoice(inv, company) {
     doc.font('B').fontSize(9).text(text, L + 85, y, { width: W - 85 });
     y = doc.y + 8;
   };
-  party('Поставщик:', `ИИН ${company.iin}, ${company.name}, ${company.address}, тел.: ${company.phone}`);
+  party('Поставщик:', `${company.idLabel} ${company.id}, ${company.name}, ${company.address}, тел.: ${nobreak(company.phone)}`);
   party('Покупатель:', inv.buyer.text);
   party('Договор:', inv.contract || '—');
 

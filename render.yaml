@@ -38,8 +38,9 @@ services:
         value: Пн–Пт, 09:00–18:00
       - key: MANAGER_PHONE
         sync: false
-      - key: COMPANY_EMAIL
-        value: sales@aimag.kz
+      # --- Продавец в КП и счёте: bereke | aimag ---
+      - key: SELLER
+        value: bereke
       # --- AI ---
       - key: ANTHROPIC_API_KEY
         sync: false
@@ -52,7 +53,9 @@ services:
         generateValue: true
       - key: SIMULATOR_ENABLED
         value: "true"
-      - key: STAMP_PATH
+      - key: STAMP_PATH_BEREKE
+        value: /var/data/stamp_bereke.png
+      - key: STAMP_PATH_AIMAG
         value: /var/data/stamp_sign.png
       # --- ekt.kz ---
       - key: FIRECRAWL_API_KEY
