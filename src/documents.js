@@ -90,6 +90,13 @@ function table(doc, x, y, cols, rows, { border = false, headFill = NAVY, headCol
   return y;
 }
 
+// +77010001122 → +7 701 000-11-22 (другие форматы — как есть).
+export function formatPhone(phone) {
+  const d = String(phone).replace(/\D/g, '');
+  const m = d.length === 11 && d.match(/^([78])(\d{3})(\d{3})(\d{2})(\d{2})$/);
+  return (m ? `+7 ${m[2]} ${m[3]}-${m[4]}-${m[5]}` : String(phone)).replace(/ /g, '\u00a0');
+}
+
 const idLabel = (company) => company.idLabel || 'ИИН';
 
 function stamp(doc, company, x, y, width = 150) {
@@ -159,7 +166,9 @@ export async function renderKP(kp, company) {
   y = doc.y + 9;
 
   // Плашка «Кому»
-  const buyer = [kp.buyer.name, kp.buyer.bin ? `БИН ${kp.buyer.bin}` : null, kp.buyer.address].filter(Boolean).join(', ');
+  // Номер WhatsApp покупателя в его блоке — можно (правило «только один телефон» касается продавца).
+  const buyer = [kp.buyer.name, kp.buyer.bin ? `БИН ${kp.buyer.bin}` : null, kp.buyer.address, kp.buyer.phone ? `тел. ${formatPhone(kp.buyer.phone)}` : null]
+    .filter(Boolean).join(', ');
   const intro = `${seller} предлагает поставку электротехнической продукции по вашей заявке.`;
   doc.font('IR').fontSize(9);
   const toH = doc.heightOfString(`Кому: ${buyer}`, { width: W - 24 }) + doc.heightOfString(intro, { width: W - 24 }) + 14;

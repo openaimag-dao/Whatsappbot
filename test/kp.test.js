@@ -7,6 +7,7 @@ import { loadCatalog } from '../src/catalog.js';
 import { amountInWords, numberToWords, vatIncluded } from '../src/money.js';
 import { matchEkt, parseEktSearch, priceFromEkt } from '../src/ekt.js';
 import { config } from '../src/config.js';
+import { formatPhone } from '../src/documents.js';
 
 const catalog = loadCatalog(new URL('../data/catalog.json', import.meta.url).pathname);
 const shop = { name: 'Тест', currency: '₸', phone: '+7 700 000-00-00', hours: 'Пн–Пт', managerPhone: '70000000000' };
@@ -194,4 +195,9 @@ test('продавец по умолчанию — ИП Bereke с реквизи
   }
   const src = fs.readFileSync(new URL('../src/documents.js', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /www\.aimag\.kz|@|email|company\.site/, 'в КП и счёте нет сайта и email');
+});
+
+test('номер клиента в КП — в блоке покупателя, в удобном виде', () => {
+  assert.equal(formatPhone('+77010001122'), '+7\u00a0701\u00a0000-11-22');
+  assert.equal(formatPhone('12345'), '12345');
 });
