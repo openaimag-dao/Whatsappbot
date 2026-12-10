@@ -6,8 +6,7 @@ import { Store } from '../src/store.js';
 import { loadCatalog } from '../src/catalog.js';
 import { amountInWords, numberToWords, vatIncluded } from '../src/money.js';
 import { matchEkt, parseEktSearch, priceFromEkt } from '../src/ekt.js';
-import { config, seller, SELLERS } from '../src/config.js';
-import { sellerContacts } from '../src/documents.js';
+import { config } from '../src/config.js';
 
 const catalog = loadCatalog(new URL('../data/catalog.json', import.meta.url).pathname);
 const shop = { name: 'Тест', currency: '₸', phone: '+7 700 000-00-00', hours: 'Пн–Пт', managerPhone: '70000000000' };
@@ -114,21 +113,4 @@ test('низкая прибыль: КП только после «ок <номе
   await say({ text: `ок ${order.number}` }, shop.managerPhone);
   assert.equal(order.status, 'kp_sent');
   assert.ok(sent.some((m) => m.type === 'document' && m.to === PHONE));
-});
-
-test('продавец по умолчанию — ИП Bereke, ИП «AIMAG» — по SELLER=aimag', () => {
-  assert.equal(config.company.key, 'bereke');
-  const b = seller('bereke');
-  assert.equal(b.name, 'ИП Bereke');
-  assert.equal(`${b.idLabel} ${b.id}`, 'БИН 050404601141');
-  assert.equal(b.bik, 'INLMKZKA');
-  assert.equal(b.iik, 'KZ53886A220121015657');
-  assert.equal(seller('aimag').id, '890922301639');
-  assert.throws(() => seller('nope'), /SELLER=nope/);
-  for (const s of Object.values(SELLERS)) assert.equal(s.phone, '+7 705 615-17-17');
-});
-
-test('в КП и счёте — только телефон +7 705 615-17-17, без email и сайта', () => {
-  const text = sellerContacts({ ...seller('bereke'), email: 'x@aimag.kz', site: 'aimag.kz' });
-  assert.equal(text, 'ИП Bereke · БИН 050404601141\nг. Шымкент, ул. Кайтпас, 285/1\n+7 705 615-17-17');
 });

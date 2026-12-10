@@ -11,9 +11,6 @@ const MAX_SPEC_FILES = 10;
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 // Логика диалога. Не зависит от HTTP — принимает входящее сообщение и шлёт ответы через канал (WhatsApp, эмулятор…).
-// Кандидат для подбора позиции спецификации (Claude видит только эти поля).
-const candidate = (c) => ({ id: c.id, title: c.title, sku: c.sku, brand: c.brand, price: c.price, unit: c.unit, source: c.source || 'catalog' });
-
 export class SalesBot {
   constructor({
     channel, store, catalog, shop, assistant = null, ekt = null, company = null, docs = { renderKP, renderInvoice },
@@ -579,8 +576,13 @@ export class SalesBot {
     if (!extracted.positions.length) return fallback('позиции не найдены');
 
     const positions = await this.findCandidates(extracted.positions);
-    const matches = await this.matchSpec(positions);
-    await this.matchOnEkt(positions, matches);
+    let matches;
+    try {
+      matches = await this.spec.match(positions);
+    } catch (err) {
+      this.log.error('Подбор позиций:', err.message);
+      matches = positions.map(() => ({ productId: null, kind: 'none', comment: '' }));
+    }
 
     s.cartNotes ??= {};
     const found = [];
@@ -638,7 +640,7 @@ export class SalesBot {
     return file;
   }
 
-  // Кандидаты из каталога (если в каталоге пусто — с ekt.kz) для каждой позиции.
+  // Кандидаты из каталога (и ekt.kz, если в каталоге пусто) для каждой позиции.
   async findCandidates(positions) {
     return Promise.all(
       positions.map(async (p) => {
@@ -648,48 +650,22 @@ export class SalesBot {
           for (const item of this.catalog.search(q, 6).items) if (!seen.has(item.id)) seen.set(item.id, item);
           if (seen.size >= 8) break;
         }
-        if (!seen.size) for (const item of await this.ektCandidates(p)) seen.set(item.id, item);
-        return { ...p, candidates: [...seen.values()].slice(0, 8).map(candidate) };
+        if (!seen.size && this.ekt?.enabled) {
+          try {
+            for (const it of await this.ekt.search(p.query, 5)) {
+              const item = this.saveEkt(it);
+              seen.set(item.id, item);
+            }
+          } catch (err) {
+            this.log.error('ekt.kz:', err.message);
+          }
+        }
+        const candidates = [...seen.values()].slice(0, 8).map((c) => ({
+          id: c.id, title: c.title, sku: c.sku, brand: c.brand, price: c.price, unit: c.unit, source: c.source || 'catalog',
+        }));
+        return { ...p, candidates };
       }),
     );
-  }
-
-  async ektCandidates(p) {
-    if (!this.ekt?.enabled) return [];
-    try {
-      return (await this.ekt.search(p.query, 5)).map((it) => this.saveEkt(it));
-    } catch (err) {
-      this.log.error('ekt.kz:', err.message);
-      return [];
-    }
-  }
-
-  async matchSpec(positions) {
-    try {
-      return await this.spec.match(positions);
-    } catch (err) {
-      this.log.error('Подбор позиций:', err.message);
-      return positions.map(() => ({ productId: null, kind: 'none', comment: '' }));
-    }
-  }
-
-  // Порядок поиска: каталог → ekt.kz → другие поставщики. Позиции, для которых в каталоге нашлись
-  // похожие товары, но ни один не подошёл, ищем на ekt.kz и подбираем ещё раз (matches меняются на месте).
-  async matchOnEkt(positions, matches) {
-    const retry = positions
-      .map((p, i) => ({ p, i }))
-      .filter(({ p, i }) => !matches[i].productId && p.candidates.length && !p.candidates.some((c) => c.source === 'ekt'));
-    if (!retry.length || !this.ekt?.enabled) return;
-    const withEkt = [];
-    for (const r of retry) {
-      const candidates = (await this.ektCandidates(r.p)).map(candidate);
-      if (candidates.length) withEkt.push({ ...r, p: { ...r.p, candidates } });
-    }
-    if (!withEkt.length) return;
-    const again = await this.matchSpec(withEkt.map((r) => r.p));
-    withEkt.forEach((r, j) => {
-      if (again[j].productId) matches[r.i] = again[j];
-    });
   }
 
   // Свободный текст: поиск по каталогу + (если включён) ответ AI-консультанта.

@@ -1,59 +1,4 @@
 const env = process.env;
-const asset = (file) => new URL(`../templates/assets/${file}`, import.meta.url).pathname;
-
-// Реквизиты продавцов. В КП и счёте — только телефон, без email и сайта.
-export const SELLERS = {
-  bereke: {
-    key: 'bereke',
-    name: 'ИП Bereke',
-    logo: ['BEREKE'],
-    idLabel: 'БИН',
-    id: '050404601141',
-    director: 'Сагимбек А. Е.',
-    address: 'г. Шымкент, ул. Кайтпас, 285/1',
-    phone: '+7 705 615-17-17',
-    bank: 'АО «Home Credit Bank» (ДБ АО «ForteBank»)',
-    bik: 'INLMKZKA',
-    iik: 'KZ53886A220121015657',
-    kbe: '',
-    knp: '710',
-    stampPath: env.STAMP_PATH_BEREKE || asset('stamp_bereke.png'),
-  },
-  aimag: {
-    key: 'aimag',
-    name: 'ИП «AIMAG»',
-    logo: ['AIM', 'A', 'G'], // средняя часть — акцентным цветом
-    idLabel: 'ИИН',
-    id: '890922301639',
-    director: 'Оразбаев Е. О.',
-    address: 'Республика Казахстан, г. Шымкент, Байтерекова, 202',
-    phone: '+7 705 615-17-17',
-    bank: 'АО «Банк ЦентрКредит»',
-    bik: 'KCJBKZKX',
-    iik: 'KZ248562204135637519',
-    kbe: '',
-    knp: '710',
-    stampPath: env.STAMP_PATH_AIMAG || env.STAMP_PATH || asset('stamp_sign.png'),
-  },
-};
-
-export function seller(key) {
-  const base = SELLERS[key];
-  if (!base) throw new Error(`Неизвестный продавец SELLER=${key}. Есть: ${Object.keys(SELLERS).join(', ')}`);
-  const pick = (name, field) => env[`COMPANY_${name}`] || base[field];
-  return {
-    ...base,
-    name: pick('NAME', 'name'),
-    id: pick('BIN', 'id'),
-    director: pick('DIRECTOR', 'director'),
-    address: pick('ADDRESS', 'address'),
-    bank: pick('BANK', 'bank'),
-    bik: pick('BIK', 'bik'),
-    iik: pick('IIK', 'iik'),
-    kbe: pick('KBE', 'kbe'),
-    knp: pick('KNP', 'knp'),
-  };
-}
 
 export const config = {
   port: Number(env.PORT || 3000),
@@ -80,8 +25,22 @@ export const config = {
   // Токен для служебных страниц (эмулятор, заявки). Если пусто — эмулятор открыт всем.
   adminToken: env.ADMIN_TOKEN || '',
   simulatorEnabled: env.SIMULATOR_ENABLED !== 'false',
-  // Продавец в КП и счёте: SELLER=bereke (по умолчанию) или aimag. COMPANY_* переопределяют поля выбранного.
-  company: seller(env.SELLER || 'bereke'),
+  // Реквизиты продавца для КП и счёта
+  company: {
+    name: env.COMPANY_NAME || 'ИП «AIMAG»',
+    iin: env.COMPANY_IIN || '890922301639',
+    director: env.COMPANY_DIRECTOR || 'Оразбаев Е. О.',
+    address: env.COMPANY_ADDRESS || 'Республика Казахстан, г. Шымкент, Байтерекова, 202',
+    phone: env.COMPANY_PHONE || '+7 (705) 615-1717',
+    email: env.COMPANY_EMAIL || '',
+    site: env.COMPANY_SITE || 'aimag.kz',
+    bank: env.COMPANY_BANK || 'АО «Банк ЦентрКредит»',
+    bik: env.COMPANY_BIK || 'KCJBKZKX',
+    iik: env.COMPANY_IIK || 'KZ248562204135637519',
+    kbe: env.COMPANY_KBE || '',
+    knp: env.COMPANY_KNP || '710',
+    stampPath: env.STAMP_PATH || new URL('../templates/assets/stamp_sign.png', import.meta.url).pathname,
+  },
   pricing: {
     // Цена клиенту = цена ekt.kz × (1 − EKT_UNDERCUT)
     ektUndercut: Number(env.EKT_UNDERCUT ?? 0.05),

@@ -10,7 +10,7 @@ function config(overrides = {}) {
     whatsapp: { token: 't', phoneNumberId: '1', verifyToken: 'verify', appSecret: 'secret', apiVersion: 'v23.0' },
     shop: { name: 'AIMAG ELECTRIC', currency: '₸', phone: '+7', hours: 'Пн–Пт', managerPhone: '77000000000' },
     ai: { apiKey: '' },
-    company: { name: 'ИП «AIMAG»', idLabel: 'ИИН', id: '890922301639', director: 'Оразбаев Е. О.', address: 'Шымкент', phone: '+7', bank: 'Банк', bik: 'BIK', iik: 'KZ00', knp: '710', stampPath: '/nonexistent.png' },
+    company: { name: 'ИП «AIMAG»', iin: '890922301639', director: 'Оразбаев Е. О.', address: 'Шымкент', phone: '+7', bank: 'Банк', bik: 'BIK', iik: 'KZ00', knp: '710', stampPath: '/nonexistent.png' },
     adminToken: '',
     simulatorEnabled: true,
     catalogPath: new URL('../data/catalog.json', import.meta.url).pathname,

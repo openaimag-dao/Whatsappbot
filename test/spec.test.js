@@ -19,7 +19,7 @@ const POSITIONS = [
   { name: 'Кожух защитный для ответвительного зажима (SP15)', query: 'Кожух SP15', codes: ['SP15'], qty: 131, unit: 'шт' },
 ];
 
-function setup({ spec, specBatchMs = 0, defer, ekt = null } = {}) {
+function setup({ spec, specBatchMs = 0, defer } = {}) {
   const sent = [];
   const channel = {
     text: async (to, body) => sent.push({ to, type: 'text', body }),
@@ -29,7 +29,7 @@ function setup({ spec, specBatchMs = 0, defer, ekt = null } = {}) {
     download: async () => ({ buffer: JPEG.buffer, mime: 'image/jpeg' }),
   };
   const store = new Store(null);
-  const bot = new SalesBot({ channel, store, catalog, shop, spec, specBatchMs, defer, ekt, logger: { error() {} } });
+  const bot = new SalesBot({ channel, store, catalog, shop, spec, specBatchMs, defer, logger: { error() {} } });
   return { bot, store, sent, say: (m) => bot.handle({ from: PHONE, ...m }) };
 }
 
@@ -163,34 +163,4 @@ test('вебхук: фото и документ с подписью', () => {
 test('перевод единиц', () => {
   assert.equal(convertQty(1.5, 'км', 'м'), 1500);
   assert.equal(convertQty(10, 'шт', 'шт'), 10);
-});
-
-test('спецификация: в каталоге только похожие → ищем на ekt.kz, потом «уточним»', async () => {
-  const positions = [
-    { name: 'Разъединитель РЛНД-10/1000 У1', query: 'Разъединитель РЛНД-10/1000', codes: ['РЛНД-10/1000'], qty: 2, unit: 'шт' },
-    { name: 'Разъединитель РЛНД-10/2000 У1', query: 'Разъединитель РЛНД-10/2000', codes: ['РЛНД-10/2000'], qty: 1, unit: 'шт' },
-  ];
-  const queries = [];
-  const ekt = {
-    enabled: true,
-    search: async (q) => {
-      queries.push(q);
-      if (!q.includes('1000')) return [];
-      return [{
-        title: 'Разъединитель РЛНД-10/1000 У1 с приводом', url: 'https://ekt.kz/catalog/razediniteli/rlnd-1000', section: 'razediniteli',
-        code: '777', price: 200000, unit: 'шт', quote: { price: 163793.1, priceVat: 190000, costVat: 160000, margin: 0.19, needsApproval: false },
-      }];
-    },
-  };
-  const spec = { ...fakeSpec(), extract: async () => ({ positions, note: '' }) };
-  const { store, sent, say } = setup({ spec, ekt });
-  await say({ media: [JPEG] });
-
-  assert.deepEqual(queries, ['Разъединитель РЛНД-10/1000', 'Разъединитель РЛНД-10/2000'], 'ekt.kz — после каталога');
-  const summary = sent.find((m) => /Разобрал спецификацию/.test(m.body));
-  assert.match(summary.body, /✅ Разъединитель РЛНД-10\/1000 У1 с приводом — 2 шт/);
-  assert.match(summary.body, /Уточним у поставщиков \(1\):\*\n🔎 Разъединитель РЛНД-10\/2000 У1/);
-  const cart = store.session(PHONE).cart;
-  const ektId = Object.keys(cart).find((id) => id.startsWith('ekt-'));
-  assert.equal(cart[ektId], 2);
 });
