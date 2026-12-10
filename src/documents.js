@@ -90,6 +90,13 @@ function table(doc, x, y, cols, rows, { border = false, headFill = NAVY, headCol
   return y;
 }
 
+// +77010001122 → +7 701 000-11-22 (другие форматы — как есть).
+export function formatPhone(phone) {
+  const d = String(phone).replace(/\D/g, '');
+  const m = d.length === 11 && d.match(/^([78])(\d{3})(\d{3})(\d{2})(\d{2})$/);
+  return (m ? `+7 ${m[2]} ${m[3]}-${m[4]}-${m[5]}` : String(phone)).replace(/ /g, '\u00a0');
+}
+
 const idLabel = (company) => company.idLabel || 'ИИН';
 
 function stamp(doc, company, x, y, width = 150) {
@@ -123,7 +130,7 @@ export async function renderKP(kp, company) {
     // Нижнее поле страницы 40pt — снимаем его на время футера, иначе pdfkit начнёт новую страницу.
     const bottom = doc.page.margins.bottom;
     doc.page.margins.bottom = 0;
-    doc.font('IR').fontSize(7).fillColor(K.foot).text(`AIMAG ELECTRIC · www.aimag.kz · ${company.phone} · стр. ${page}`, L, 812, { width: W, align: 'center', lineBreak: false });
+    doc.font('IR').fontSize(7).fillColor(K.foot).text(`AIMAG ELECTRIC · ${company.phone} · стр. ${page}`, L, 812, { width: W, align: 'center', lineBreak: false });
     doc.page.margins.bottom = bottom;
   };
   const newPage = () => {
@@ -141,7 +148,7 @@ export async function renderKP(kp, company) {
   doc.font('IB').fontSize(20).fillColor('#fff').text('AIMAG', L + 56, 45);
   doc.font('IS').fontSize(9).fillColor(K.amber).text('ELECTRIC', L + 57, 68, { characterSpacing: 3 });
   doc.font('IR').fontSize(8).fillColor(K.head).text(
-    `Электротехника для промышленных проектов\nг. Шымкент · доставка по всему Казахстану\n${company.phone} · www.aimag.kz`,
+    `Электротехника для промышленных проектов\nг. Шымкент · доставка по всему Казахстану\n${company.phone}`,
     L + 250, 46, { width: W - 264, align: 'right', lineGap: 1.6 },
   );
 
@@ -159,7 +166,9 @@ export async function renderKP(kp, company) {
   y = doc.y + 9;
 
   // Плашка «Кому»
-  const buyer = [kp.buyer.name, kp.buyer.bin ? `БИН ${kp.buyer.bin}` : null, kp.buyer.address].filter(Boolean).join(', ');
+  // Номер WhatsApp покупателя в его блоке — можно (правило «только один телефон» касается продавца).
+  const buyer = [kp.buyer.name, kp.buyer.bin ? `БИН ${kp.buyer.bin}` : null, kp.buyer.address, kp.buyer.phone ? `тел. ${formatPhone(kp.buyer.phone)}` : null]
+    .filter(Boolean).join(', ');
   const intro = `${seller} предлагает поставку электротехнической продукции по вашей заявке.`;
   doc.font('IR').fontSize(9);
   const toH = doc.heightOfString(`Кому: ${buyer}`, { width: W - 24 }) + doc.heightOfString(intro, { width: W - 24 }) + 14;
@@ -311,7 +320,8 @@ export async function renderInvoice(inv, company) {
     doc.font('B').fontSize(9).text(text, L + 85, y, { width: W - 85 });
     y = doc.y + 8;
   };
-  party('Поставщик:', `БИН / ИИН ${company.iin}, ${company.name}`);
+  // Из контактов — только телефон, без переноса внутри номера.
+  party('Поставщик:', `БИН / ИИН ${company.iin}, ${company.name}, тел.: ${company.phone.replace(/ /g, '\u00a0')}`);
   party('Покупатель:', inv.buyer.text);
   party('Договор:', inv.contract || 'Без договора');
 

@@ -7,6 +7,7 @@ import { loadCatalog } from '../src/catalog.js';
 import { amountInWords, numberToWords, vatIncluded } from '../src/money.js';
 import { matchEkt, parseEktSearch, priceFromEkt } from '../src/ekt.js';
 import { config } from '../src/config.js';
+import { formatPhone } from '../src/documents.js';
 
 const catalog = loadCatalog(new URL('../data/catalog.json', import.meta.url).pathname);
 const shop = { name: 'Тест', currency: '₸', phone: '+7 700 000-00-00', hours: 'Пн–Пт', managerPhone: '70000000000' };
@@ -55,7 +56,7 @@ function setup({ discount = 0.2, sellers = null, store: givenStore = null, now =
         .map((i) => ({ ...i, quote: priceFromEkt(i, { ...pricing, ektDiscount: discount }) })),
   };
   const store = givenStore ?? new Store(null);
-  const company = { ...config.company, stampPath: '' };
+  const company = { ...config.sellers.aimag, stampPath: '' };
   const bot = new SalesBot({ channel, store, catalog, shop, ekt, company, sellers, pricing, now: () => new Date(now), logger: { error() {} } });
   return { store, sent, say: (m, from = PHONE) => bot.handle({ from, ...m }) };
 }
@@ -115,10 +116,10 @@ test('низкая прибыль: КП только после «ок <номе
   assert.ok(sent.some((m) => m.type === 'document' && m.to === PHONE));
 });
 
-const BEREKE = { key: 'bereke', brand: 'BEREKE', tagline: '', name: 'ИП «Bereke»', idLabel: 'БИН', iin: '050404601141', director: 'Тест', address: 'Шымкент', phone: '+7 (705) 615-1717', bank: 'Банк', bik: 'BIK', iik: 'KZ00', knp: '710', stampPath: '' };
+const BEREKE = { key: 'bereke', brand: 'BEREKE', tagline: '', name: 'ИП «Bereke»', idLabel: 'БИН', iin: '050404601141', director: 'Тест', address: 'Шымкент', phone: '+7 705 615-17-17', bank: 'Банк', bik: 'BIK', iik: 'KZ00', knp: '710', stampPath: '' };
 
 test('«береке <номер>»: КП перевыставляется от Bereke, счёт тоже от Bereke', async () => {
-  const sellers = { aimag: { ...config.company, stampPath: '' }, bereke: BEREKE };
+  const sellers = { aimag: { ...config.sellers.aimag, stampPath: '' }, bereke: BEREKE };
   const { store, sent, say } = setup({ sellers });
   await orderFromEkt(say, sent);
   const order = store.data.orders[0];
@@ -176,4 +177,28 @@ test('память цен: старше PRICE_MEMORY_DAYS не использу�
   const later = setup({ store, now: '2026-12-01T10:00:00' });
   await orderFromEkt((m, from = '77019998877') => later.say(m, from), later.sent);
   assert.equal(store.data.orders[1].items[0].priceVat, 1277);
+});
+
+test('продавец по умолчанию — ИП Bereke с реквизитами, в документах только телефон', async () => {
+  assert.equal(config.defaultSeller, 'bereke');
+  const b = config.company;
+  assert.equal(b.name, 'ИП Bereke');
+  assert.equal(`${b.idLabel} ${b.iin}`, 'БИН 050404601141');
+  assert.equal(b.address, 'г. Шымкент, ул. Кайтпас, 285/1');
+  assert.equal(b.bank, 'АО «Home Credit Bank» (ДБ АО «ForteBank»)');
+  assert.equal(b.bik, 'INLMKZKA');
+  assert.equal(b.iik, 'KZ53886A220121015657');
+  assert.equal(b.kbe, '19');
+  for (const s of Object.values(config.sellers)) {
+    assert.equal(s.phone, '+7 705 615-17-17');
+    assert.equal(s.email, undefined);
+    assert.equal(s.site, undefined);
+  }
+  const src = fs.readFileSync(new URL('../src/documents.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /www\.aimag\.kz|@|email|company\.site/, 'в КП и счёте нет сайта и email');
+});
+
+test('номер клиента в КП — в блоке покупателя, в удобном виде', () => {
+  assert.equal(formatPhone('+77010001122'), '+7\u00a0701\u00a0000-11-22');
+  assert.equal(formatPhone('12345'), '12345');
 });
