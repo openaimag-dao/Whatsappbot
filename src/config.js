@@ -1,6 +1,6 @@
 const env = process.env;
-// Телефон во всех документах один — номер Ерлана.
-const PHONE = '+7 (705) 615-1717';
+// Контакт продавца в КП и счёте — только этот телефон, без email и сайта.
+export const PHONE = '+7 705 615-17-17';
 
 export const config = {
   port: Number(env.PORT || 3000),
@@ -28,9 +28,9 @@ export const config = {
   adminToken: env.ADMIN_TOKEN || '',
   simulatorEnabled: env.SIMULATOR_ENABLED !== 'false',
   // Продавцы, от имени которых бот выставляет КП и счёт. Менеджер переключает продавца заявки командой
-  // «береке 1023» / «аймаг 1023». Bereke включается, когда в .env заданы её банковские реквизиты.
+  // «береке 1023» / «аймаг 1023». По умолчанию — ИП Bereke.
   sellers: buildSellers(),
-  defaultSeller: env.DEFAULT_SELLER || 'aimag',
+  defaultSeller: env.DEFAULT_SELLER || 'bereke',
   // Цена, уже отправленная клиенту в КП, повторяется в следующих КП на эту позицию N дней
   priceMemoryDays: Number(env.PRICE_MEMORY_DAYS ?? 30),
   pricing: {
@@ -53,7 +53,7 @@ export const config = {
 };
 
 // Продавец по умолчанию (для совместимости: раньше реквизиты были в config.company)
-config.company = config.sellers[config.defaultSeller] ?? config.sellers.aimag;
+config.company = config.sellers[config.defaultSeller] ?? config.sellers.bereke;
 
 function buildSellers() {
   const sellers = {
@@ -66,9 +66,7 @@ function buildSellers() {
       iin: env.COMPANY_IIN || '890922301639',
       director: env.COMPANY_DIRECTOR || 'Оразбаев Е. О.',
       address: env.COMPANY_ADDRESS || 'Республика Казахстан, г. Шымкент, Байтерекова, 202',
-      phone: env.COMPANY_PHONE || PHONE,
-      email: env.COMPANY_EMAIL || '',
-      site: env.COMPANY_SITE || 'aimag.kz',
+      phone: PHONE,
       bank: env.COMPANY_BANK || 'АО «Банк ЦентрКредит»',
       bik: env.COMPANY_BIK || 'KCJBKZKX',
       iik: env.COMPANY_IIK || 'KZ248562204135637519',
@@ -77,29 +75,24 @@ function buildSellers() {
       stampPath: env.STAMP_PATH || new URL('../templates/assets/stamp_sign.png', import.meta.url).pathname,
     },
   };
-  // Bereke: без реквизитов AIMAG, своя печать и факсимиле руководителя. Банк и подпись — только из .env.
-  if (env.BEREKE_IIK) {
-    sellers.bereke = {
-      key: 'bereke',
-      // Шапка с логотипом AIMAG ELECTRIC остаётся; название, реквизиты и подпись — Bereke.
-      // BEREKE_BRAND=BEREKE — вместо логотипа AIMAG показать название Bereke.
-      brand: env.BEREKE_BRAND || 'AIMAG',
-      tagline: env.BEREKE_TAGLINE ?? 'Кабельно-проводниковая продукция и электрооборудование',
-      name: env.BEREKE_NAME || 'ИП «Bereke»',
-      idLabel: 'БИН',
-      iin: env.BEREKE_BIN || '050404601141',
-      director: env.BEREKE_DIRECTOR || '',
-      address: env.BEREKE_ADDRESS || '',
-      phone: PHONE,
-      email: env.BEREKE_EMAIL || '',
-      site: '',
-      bank: env.BEREKE_BANK || '',
-      bik: env.BEREKE_BIK || '',
-      iik: env.BEREKE_IIK,
-      kbe: env.BEREKE_KBE || '',
-      knp: env.BEREKE_KNP || '710',
-      stampPath: env.BEREKE_STAMP_PATH || new URL('../templates/assets/stamp_bereke.png', import.meta.url).pathname,
-    };
-  }
+  // Bereke: свои реквизиты, печать и факсимиле руководителя. Шапка с логотипом AIMAG ELECTRIC в КП остаётся
+  // (BEREKE_BRAND=BEREKE — вместо логотипа название Bereke). Поля можно переопределить через BEREKE_* в .env.
+  sellers.bereke = {
+    key: 'bereke',
+    brand: env.BEREKE_BRAND || 'AIMAG',
+    tagline: env.BEREKE_TAGLINE ?? 'Кабельно-проводниковая продукция и электрооборудование',
+    name: env.BEREKE_NAME || 'ИП Bereke',
+    idLabel: 'БИН',
+    iin: env.BEREKE_BIN || '050404601141',
+    director: env.BEREKE_DIRECTOR || 'Сагимбек А. Е.', // Сагимбек Аяулым Ергаликызы
+    address: env.BEREKE_ADDRESS || 'г. Шымкент, ул. Кайтпас, 285/1',
+    phone: PHONE,
+    bank: env.BEREKE_BANK || 'АО «Home Credit Bank» (ДБ АО «ForteBank»)',
+    bik: env.BEREKE_BIK || 'INLMKZKA',
+    iik: env.BEREKE_IIK || 'KZ53886A220121015657',
+    kbe: env.BEREKE_KBE || '',
+    knp: env.BEREKE_KNP || '710',
+    stampPath: env.BEREKE_STAMP_PATH || new URL('../templates/assets/stamp_bereke.png', import.meta.url).pathname,
+  };
   return sellers;
 }
