@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { formatPrice } from './catalog.js';
-import { renderInvoice, renderKP, totals } from './documents.js';
+import { buildEsfDraft, longDate, renderInvoice, renderKP, renderWaybill, totals } from './documents.js';
 import { money, round2, VAT_RATE } from './money.js';
 import { convertQty, excelToText } from './spec.js';
 
@@ -13,7 +13,7 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 // Логика диалога. Не зависит от HTTP — принимает входящее сообщение и шлёт ответы через канал (WhatsApp, эмулятор…).
 export class SalesBot {
   constructor({
-    channel, store, catalog, shop, assistant = null, ekt = null, company = null, docs = { renderKP, renderInvoice },
+    channel, store, catalog, shop, assistant = null, ekt = null, company = null, docs = { renderKP, renderInvoice, renderWaybill },
     spec = null, specBatchMs = 0, defer = (_key, fn) => fn(), source = 'whatsapp', now = () => new Date(), logger = console,
   }) {
     this.channel = channel;
@@ -69,6 +69,9 @@ export class SalesBot {
     if (from === this.shop.managerPhone) {
       const m = lower.match(/^(?:ок|ok|да|отправ\S*)\s*№?\s*(\d{3,})/);
       if (m) return this.approveOrder(from, Number(m[1]));
+      // После оплаты: «оплачено 1023» → накладная PDF + черновик ЭСФ менеджеру
+      const paid = lower.match(/^оплач\S*\s*№?\s*(\d{3,})/);
+      if (paid) return this.markPaid(from, Number(paid[1]));
     }
 
     // Клиент общается с менеджером — бот молчит, пока не попросят меню.
@@ -476,6 +479,34 @@ export class SalesBot {
       `🧾 Счёт № ${number} на ${money(total)} ₸ отправлен.\nПри оплате укажите номер и дату счёта. После оплаты пришлите, пожалуйста, платёжку в этот чат — сразу запустим отгрузку.`,
     );
     await this.notifyManagerDoc(pdf, file, `Счёт ${number} → ${buyer.text} (+${to}), заявка №${order.number}`);
+  }
+
+  // Оплата получена: готовим накладную (З-2) и черновик ЭСФ из тех же строк, что в счёте.
+  // ЭСФ подписывается ЭЦП в ИС ЭСФ вручную — бот только готовит данные.
+  async markPaid(to, number) {
+    const order = this.store.order(number);
+    if (!order) return this.channel.text(to, `Заявка №${number} не найдена.`);
+    if (!order.invoice) return this.channel.text(to, `Заявка №${number}: счёт ещё не выставлен.`);
+    if (order.waybill) return this.channel.text(to, `Заявка №${number}: накладная № ${order.waybill.number} уже сделана.`);
+    const date = this.now();
+    const { mmdd, nn } = this.store.next('waybill', date);
+    const wbNumber = `${mmdd}-${nn}`;
+    const lines = this.docLines(order);
+    const basis = `Счёт на оплату № ${order.invoice.number} от ${longDate(new Date(order.invoice.date))}`;
+    const pdf = await this.docs.renderWaybill({ number: wbNumber, date, buyer: order.buyer, basis, lines }, this.company);
+    const esf = buildEsfDraft(order, lines, this.company, date);
+    order.status = 'paid';
+    order.paidAt = date.toISOString();
+    order.waybill = { number: wbNumber, date: date.toISOString() };
+    order.esfDraft = esf;
+    this.store.save?.();
+    await this.channel.document(to, pdf, `Накладная_${wbNumber}.pdf`, `Накладная № ${wbNumber} по заявке №${number}`);
+    await this.channel.document(to, Buffer.from(JSON.stringify(esf, null, 2)), `ЭСФ_черновик_${wbNumber}.json`, 'Черновик ЭСФ — данные для ИС ЭСФ');
+    const warn = esf.warnings.length ? `\n⚠️ ${esf.warnings.join('; ')}` : '';
+    return this.channel.text(
+      to,
+      `✅ Заявка №${number} отмечена оплаченной.\nНакладная № ${wbNumber} и черновик ЭСФ на ${money(esf.totals.sumTotal)} ₸ (НДС ${money(esf.totals.vatSum)} ₸) готовы.\nЭСФ выпишите в ИС ЭСФ после отгрузки и подпишите ЭЦП.${warn}`,
+    );
   }
 
   async callManager(to, s) {
