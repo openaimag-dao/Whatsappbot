@@ -100,6 +100,22 @@ test('ekt.kz → заявка → КП в PDF → «Согласен» → сч�
   assert.equal(order.buyer.text, 'БИН 060340007296, ТОО «Тест», г. Актобе, ул. Бурабай, 139Б');
   const inv = sent.findLast((m) => m.type === 'document' && m.to === PHONE);
   assert.equal(inv.filename, 'Счет_1017-01.pdf');
+
+  // Оплата → накладная + черновик ЭСФ менеджеру, из тех же строк, что счёт
+  await say({ text: `оплачено ${order.number}` }, shop.managerPhone);
+  assert.equal(order.status, 'paid');
+  assert.equal(order.waybill.number, '1017-01');
+  const wb = sent.find((m) => m.filename === 'Накладная_1017-01.pdf');
+  assert.equal(wb.to, shop.managerPhone);
+  assert.equal(wb.pdf.subarray(0, 4).toString(), '%PDF');
+  const esf = JSON.parse(sent.find((m) => m.filename === 'ЭСФ_черновик_1017-01.json').pdf.toString());
+  assert.equal(esf.buyer.tin, '060340007296');
+  assert.equal(esf.totals.sumTotal, 127700);
+  assert.equal(esf.totals.vatSum, vatIncluded(127700));
+  assert.equal(esf.items[0].vatRate, 16);
+  assert.equal(esf.warnings.length, 0);
+  await say({ text: `оплачено ${order.number}` }, shop.managerPhone);
+  assert.match(sent.at(-1).body, /уже сделана/);
 });
 
 test('низкая прибыль: КП только после «ок <номер>» менеджера', async () => {
