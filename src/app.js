@@ -23,7 +23,7 @@ export function createApp(config = defaultConfig, deps = {}) {
 
   const ekt = deps.ekt !== undefined ? deps.ekt : new EktClient({ ...config.firecrawl, pricing: config.pricing });
   const spec = deps.spec !== undefined ? deps.spec : config.ai.apiKey ? new SpecReader(config.ai) : null;
-  const common = { store, catalog, assistant, ekt, spec, company: config.company, sellers: config.sellers, pricing: config.pricing, priceMemoryDays: config.priceMemoryDays, ...(deps.botOptions ?? {}) };
+  const common = { store, catalog, assistant, ekt, spec, company: config.company, sellers: config.sellers, pricing: config.pricing, priceMemoryDays: config.priceMemoryDays, approveAll: config.approveAll, defaultMarkup: config.defaultMarkup, ...(deps.botOptions ?? {}) };
 
   // Сообщения одного клиента обрабатываем строго по очереди.
   const queues = new Map();
@@ -123,7 +123,7 @@ export function createApp(config = defaultConfig, deps = {}) {
     app.get('/simulator/files/:id', requireAdmin, (req, res) => {
       const file = sim.file(req.params.id);
       if (!file) return res.sendStatus(404);
-      res.type('application/pdf');
+      res.type(file.mime);
       res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`);
       res.send(file.buffer);
     });

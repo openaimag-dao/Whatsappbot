@@ -72,9 +72,9 @@ export class WhatsAppClient {
     return (await res.json()).id;
   }
 
-  // Отправка PDF (КП, счёт) документом.
-  async document(to, buffer, filename, caption = '') {
-    const id = await this.upload(buffer, filename);
+  // Отправка файла документом. WhatsApp принимает PDF, Office и text/plain (JSON — нет).
+  async document(to, buffer, filename, caption = '', mime = 'application/pdf') {
+    const id = await this.upload(buffer, filename, mime);
     return this.#send(to, { type: 'document', document: { id, filename, ...(caption ? { caption: limitBody(caption) } : {}) } });
   }
 

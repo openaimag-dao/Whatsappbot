@@ -90,6 +90,13 @@ function table(doc, x, y, cols, rows, { border = false, headFill = NAVY, headCol
   return y;
 }
 
+// +77010001122 → +7 701 000-11-22 (другие форматы — как есть).
+export function formatPhone(phone) {
+  const d = String(phone).replace(/\D/g, '');
+  const m = d.length === 11 && d.match(/^([78])(\d{3})(\d{3})(\d{2})(\d{2})$/);
+  return (m ? `+7 ${m[2]} ${m[3]}-${m[4]}-${m[5]}` : String(phone)).replace(/ /g, '\u00a0');
+}
+
 const idLabel = (company) => company.idLabel || 'ИИН';
 
 function stamp(doc, company, x, y, width = 150) {
@@ -123,7 +130,7 @@ export async function renderKP(kp, company) {
     // Нижнее поле страницы 40pt — снимаем его на время футера, иначе pdfkit начнёт новую страницу.
     const bottom = doc.page.margins.bottom;
     doc.page.margins.bottom = 0;
-    doc.font('IR').fontSize(7).fillColor(K.foot).text(`AIMAG ELECTRIC · www.aimag.kz · ${company.phone} · стр. ${page}`, L, 812, { width: W, align: 'center', lineBreak: false });
+    doc.font('IR').fontSize(7).fillColor(K.foot).text(`AIMAG ELECTRIC · ${company.phone} · стр. ${page}`, L, 812, { width: W, align: 'center', lineBreak: false });
     doc.page.margins.bottom = bottom;
   };
   const newPage = () => {
@@ -141,7 +148,7 @@ export async function renderKP(kp, company) {
   doc.font('IB').fontSize(20).fillColor('#fff').text('AIMAG', L + 56, 45);
   doc.font('IS').fontSize(9).fillColor(K.amber).text('ELECTRIC', L + 57, 68, { characterSpacing: 3 });
   doc.font('IR').fontSize(8).fillColor(K.head).text(
-    `Электротехника для промышленных проектов\nг. Шымкент · доставка по всему Казахстану\n${company.phone} · www.aimag.kz`,
+    `Электротехника для промышленных проектов\nг. Шымкент · доставка по всему Казахстану\n${company.phone}`,
     L + 250, 46, { width: W - 264, align: 'right', lineGap: 1.6 },
   );
 
@@ -159,7 +166,9 @@ export async function renderKP(kp, company) {
   y = doc.y + 9;
 
   // Плашка «Кому»
-  const buyer = [kp.buyer.name, kp.buyer.bin ? `БИН ${kp.buyer.bin}` : null, kp.buyer.address].filter(Boolean).join(', ');
+  // Номер WhatsApp покупателя в его блоке — можно (правило «только один телефон» касается продавца).
+  const buyer = [kp.buyer.name, kp.buyer.bin ? `БИН ${kp.buyer.bin}` : null, kp.buyer.address, kp.buyer.phone ? `тел. ${formatPhone(kp.buyer.phone)}` : null]
+    .filter(Boolean).join(', ');
   const intro = `${seller} предлагает поставку электротехнической продукции по вашей заявке.`;
   doc.font('IR').fontSize(9);
   const toH = doc.heightOfString(`Кому: ${buyer}`, { width: W - 24 }) + doc.heightOfString(intro, { width: W - 24 }) + 14;
@@ -268,6 +277,104 @@ export async function renderKP(kp, company) {
   return done;
 }
 
+// ГГГГ-ММ-ДД в часовом поясе сервера (TZ=Asia/Almaty), а не в UTC.
+const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// Строки для накладной и ЭСФ: цена/сумма без НДС, НДС, сумма с НДС — из тех же строк, что в счёте.
+export function vatLines(lines) {
+  return lines.map((l) => {
+    const total = round2(l.qty * l.priceVat);
+    const vat = vatIncluded(total);
+    return { ...l, total, vat, net: round2(total - vat), priceNet: round2((total - vat) / l.qty) };
+  });
+}
+
+// Черновик ЭСФ (данные для ввода/импорта в ИС ЭСФ). Сам ЭСФ подписывается ЭЦП в ИС ЭСФ после отгрузки.
+// order: { number, buyer: { bin, text }, invoice: { number, date } }
+export function buildEsfDraft(order, lines, company, date) {
+  const rows = vatLines(lines);
+  const t = totals(lines);
+  return {
+    type: 'ЭСФ — черновик для ИС ЭСФ',
+    turnoverDate: localDate(date),
+    seller: { tin: company.iin, name: company.name, address: company.address, vatPayer: true, bank: company.bank, bik: company.bik, iik: company.iik },
+    buyer: { tin: order.buyer?.bin || null, name: order.buyer?.text || '' },
+    basis: { invoice: order.invoice?.number || null, invoiceDate: order.invoice?.date ? localDate(new Date(order.invoice.date)) : null, contract: order.contract || null },
+    currency: 'KZT',
+    items: rows.map((r, i) => ({
+      no: i + 1,
+      name: r.title,
+      unit: r.unit,
+      qty: r.qty,
+      priceNet: r.priceNet,
+      sumNet: r.net,
+      vatRate: Math.round(VAT_RATE * 100),
+      vatSum: r.vat,
+      sumTotal: r.total,
+    })),
+    totals: { sumNet: t.net, vatSum: t.vat, sumTotal: t.total },
+    warnings: [!order.buyer?.bin && 'Нет БИН/ИИН покупателя — ЭСФ не примут без него'].filter(Boolean),
+  };
+}
+
+// Накладная на отпуск запасов на сторону (по форме З-2). Без печати и подписи: факсимиле Bereke
+// согласовано только для КП и счетов, накладную подписывают вручную.
+// wb: { number, date, buyer: { text }, basis, lines: [{ title, code?, qty, unit, priceVat }] }
+export async function renderWaybill(wb, company) {
+  const { doc, done } = newDoc();
+  const L = 40;
+  const W = 515;
+  doc.font('R').fontSize(7).fillColor(K.foot).text('Форма З-2', L, 36, { width: W, align: 'right' });
+  doc.font('B').fontSize(13).fillColor(INK).text(`НАКЛАДНАЯ НА ОТПУСК ЗАПАСОВ НА СТОРОНУ № ${wb.number}`, L, 52, { width: W, align: 'center' });
+  doc.font('R').fontSize(9).text(`от ${longDate(wb.date)}`, L, doc.y + 2, { width: W, align: 'center' });
+  let y = doc.y + 14;
+  const party = (label, text) => {
+    doc.font('R').fontSize(9).fillColor(INK).text(label, L, y);
+    doc.font('B').fontSize(9).text(text, L + 110, y, { width: W - 110 });
+    y = doc.y + 6;
+  };
+  party('Отправитель:', `${company.name}, ${idLabel(company)} ${company.iin}, ${company.address}`);
+  party('Получатель:', wb.buyer?.text || '—');
+  party('Основание:', wb.basis || '—');
+
+  const rows = vatLines(wb.lines);
+  y = table(
+    doc,
+    L,
+    y + 6,
+    [
+      { title: '№', width: 22, align: 'center' },
+      { title: 'Наименование', width: 165 },
+      { title: 'Ед.', width: 30, align: 'center' },
+      { title: 'Кол-во', width: 50, align: 'right' },
+      { title: 'Цена без НДС', width: 64, align: 'right' },
+      { title: 'Сумма без НДС', width: 64, align: 'right' },
+      { title: `НДС ${Math.round(VAT_RATE * 100)}%`, width: 55, align: 'right' },
+      { title: 'Сумма с НДС', width: 65, align: 'right' },
+    ],
+    rows.map((r, i) => [String(i + 1), r.title, r.unit, qty(r.qty), money(r.priceNet), money(r.net), money(r.vat), money(r.total)]),
+    { border: true, headFill: null, size: 8 },
+  );
+
+  const t = totals(wb.lines);
+  if (y + 170 > PAGE_BOTTOM) {
+    doc.addPage();
+    y = 40;
+  }
+  y += 10;
+  doc.font('B').fontSize(10).fillColor(INK).text(`Итого: ${money(t.total)} ₸, в т.ч. НДС ${money(t.vat)} ₸`, L, y, { width: W, align: 'right' });
+  y = doc.y + 6;
+  doc.font('R').fontSize(9).text(`Всего отпущено ${rows.length} наим. на сумму: ${amountInWords(t.total)}`, L, y, { width: W });
+  y = doc.y + 30;
+  doc.font('R').fontSize(9.5).text('Отпуск разрешил', L, y).text(company.director, L + 200, y);
+  doc.moveTo(L + 95, y + 12).lineTo(L + 190, y + 12).lineWidth(0.8).stroke(INK);
+  doc.text('Товар получил', L + 300, y);
+  doc.moveTo(L + 385, y + 12).lineTo(L + W, y + 12).stroke(INK);
+  doc.fontSize(8.5).text('М.П.', L + 150, y + 50);
+  doc.end();
+  return done;
+}
+
 // Счёт на оплату — стандартная форма 1С «Счет на оплату покупателю» (как у AIMAG из 1С), одинаковая для всех продавцов.
 // inv: { number, date, buyer: { text }, contract?, lines: [{ title, code?, qty, unit, priceVat }] }
 export async function renderInvoice(inv, company) {
@@ -311,7 +418,8 @@ export async function renderInvoice(inv, company) {
     doc.font('B').fontSize(9).text(text, L + 85, y, { width: W - 85 });
     y = doc.y + 8;
   };
-  party('Поставщик:', `БИН / ИИН ${company.iin}, ${company.name}`);
+  // Из контактов — только телефон, без переноса внутри номера.
+  party('Поставщик:', `БИН / ИИН ${company.iin}, ${company.name}, тел.: ${company.phone.replace(/ /g, '\u00a0')}`);
   party('Покупатель:', inv.buyer.text);
   party('Договор:', inv.contract || 'Без договора');
 
