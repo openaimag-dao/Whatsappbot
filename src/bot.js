@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { formatPrice } from './catalog.js';
-import { renderInvoice, renderKP, totals } from './documents.js';
+import { buildEsfDraft, longDate, renderInvoice, renderKP, renderWaybill, totals } from './documents.js';
 import { money, round2, VAT_RATE } from './money.js';
 import { convertQty, excelToText } from './spec.js';
 
@@ -10,14 +10,29 @@ const PAGE = 9; // 10-я строка списка WhatsApp — «Ещё ▶»
 const MAX_SPEC_FILES = 10;
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-// Логика диалога. Не зависит от HTTP — принимает входящее сообщение и шлёт ответы через канал (WhatsApp, эмулятор…).
+// «1 500», «1200,50 без ндс», «1200 15%» → { value, noVat, markup? }; null — не разобрали.
+// «1.500» отклоняем: непонятно, это 1500 или 1,5.
+export function parsePrice(text, allowMarkup = false) {
+  let rest = text.toLowerCase();
+  const pct = rest.match(/\+?\s*(\d+(?:[.,]\d+)?)\s*%/);
+  if (pct && !allowMarkup) return null;
+  if (pct) rest = rest.replace(pct[0], ' ');
+  const noVat = /без\s*ндс/.test(rest);
+  rest = rest.replace(/(без|с)\s*ндс/, ' ').replace(/₸|тенге|тг\.?/g, ' ').trim().replace(/(\d)[\s\u00a0](?=\d{3}(?!\d))/g, '$1');
+  if (!/^\d+([.,]\d{1,2})?$/.test(rest)) return null;
+  const value = Number(rest.replace(',', '.'));
+  return value > 0 ? { value, noVat, ...(pct ? { markup: Number(pct[1].replace(',', '.')) / 100 } : {}) } : null;
+}
+
 // Кандидат для подбора позиции спецификации (Claude видит только эти поля).
 const candidate = (c) => ({ id: c.id, title: c.title, sku: c.sku, brand: c.brand, price: c.price, unit: c.unit, source: c.source || 'catalog' });
 
+// Логика диалога. Не зависит от HTTP — принимает входящее сообщение и шлёт ответы через канал (WhatsApp, эмулятор…).
 export class SalesBot {
   constructor({
     channel, store, catalog, shop, assistant = null, ekt = null, company = null, sellers = null, pricing = {}, priceMemoryDays = 30,
-    docs = { renderKP, renderInvoice },
+    approveAll = false, defaultMarkup = 0.2,
+    docs = { renderKP, renderInvoice, renderWaybill },
     spec = null, specBatchMs = 0, defer = (_key, fn) => fn(), source = 'whatsapp', now = () => new Date(), logger = console,
   }) {
     this.channel = channel;
@@ -33,6 +48,8 @@ export class SalesBot {
     this.sellers = sellers ?? (company ? { [company.key || 'aimag']: company } : {});
     this.minMargin = pricing.minMargin ?? 0.1;
     this.priceMemoryDays = priceMemoryDays;
+    this.approveAll = approveAll;
+    this.defaultMarkup = defaultMarkup;
     this.docs = docs;
     this.now = now;
     this.store = store;
@@ -80,6 +97,15 @@ export class SalesBot {
       // Выставить заявку от другого продавца: «береке 1023», «аймаг 1023»
       const sm = lower.match(/^(береке|bereke|аймаг|aimag)\s*№?\s*(\d{3,})/);
       if (sm) return this.setSeller(from, Number(sm[2]), /^(береке|bereke)$/.test(sm[1]) ? 'bereke' : 'aimag');
+      // После оплаты: «оплачено 1023» → накладная PDF + черновик ЭСФ менеджеру
+      const paid = lower.match(/^оплач\S*\s*№?\s*(\d{3,})/);
+      if (paid) return this.markPaid(from, Number(paid[1]));
+      // Цены по заявке: «цены 1023», «цена 1023 2 1500», «закуп 1023 2 1200 15%», затем «кп 1023»
+      const show = lower.match(/^цены\s*№?\s*(\d{3,})$/);
+      if (show) return this.showPrices(from, Number(show[1]));
+      if (/^(цена|закуп)\s/.test(lower)) return this.setPrices(from, lower);
+      const kp = lower.match(/^кп\s*№?\s*(\d{3,})$/);
+      if (kp) return this.resendKP(from, Number(kp[1]));
     }
 
     // Клиент общается с менеджером — бот молчит, пока не попросят меню.
@@ -115,7 +141,7 @@ export class SalesBot {
         { id: 'menu', title: 'Меню' },
       ]);
     }
-    if (id.startsWith('agree:')) return this.askBuyer(from, s, Number(id.slice(6)));
+    if (id.startsWith('agree:')) return this.askBuyer(from, s, ...id.slice(6).split('|'));
     if (s.state === 'invoice_buyer' && text) return this.sendInvoice(from, s, text);
     if (id.startsWith('cats:')) return this.showCategories(from, s, Number(id.slice(5)) || 0);
     if (id.startsWith('cat:')) {
@@ -130,7 +156,7 @@ export class SalesBot {
     if (s.state === 'checkout_name' && text) {
       s.checkout.name = text.slice(0, 150);
       s.state = 'checkout_city';
-      return this.channel.text(from, 'Спасибо! В какой город доставить? (или напишите «самовывоз» — склад в Шымкенте)');
+      return this.channel.text(from, 'Спасибо! Укажите город и адрес доставки (или напишите «самовывоз» — склад в Шымкенте)');
     }
     if (s.state === 'checkout_city' && text) {
       s.checkout.city = text.slice(0, 200);
@@ -371,23 +397,23 @@ export class SalesBot {
         to,
         `🎉 Заявка *№${order.number}* принята!\nМенеджер проверит наличие и пришлёт коммерческое предложение в рабочее время (${this.shop.hours}).\n\nСрочно? Звоните: ${this.shop.phone}`,
       );
-      return this.notifyManager(`🆕 Заявка на КП №${order.number}\n\n${summary}\n\n${contact}`);
+      return this.notifyManager(`🆕 Заявка на КП №${order.number}\n\n${summary}\n\n${contact}${this.company ? `\n\n${this.priceHelp(order)}` : ''}`);
     }
 
     // Прибыль по ценам ekt.kz ниже минимума — КП уходит только после подтверждения менеджера.
-    if (risky.length) {
+    if (risky.length || this.approveAll) {
       order.status = 'awaiting_approval';
       await this.channel.text(
         to,
         `🎉 Заявка *№${order.number}* принята! Проверяем цены и наличие — коммерческое предложение пришлём в течение рабочего дня (${this.shop.hours}).`,
       );
-      const lines = risky.map((i) => `• ${i.title}: ${money(i.priceVat)} ₸ с НДС, прибыль ${Math.round(i.quote.margin * 100)}%`).join('\n');
+      const low = risky.length ? `\n\n⚠️ Прибыль ниже минимума: ${risky.map((i) => i.title).join('; ')}` : '';
       return this.notifyManager(
-        `🆕 Заявка на КП №${order.number} ждёт проверки\n\n${summary}\n\n${contact}\n\n⚠️ Прибыль ниже минимума:\n${lines}\n\nОтветьте «ок ${order.number}», чтобы отправить КП клиенту.`,
+        `🆕 Заявка на КП №${order.number} ждёт проверки\n\n${contact}${low}\n\n${this.priceTable(order)}\n\nОтветьте «ок ${order.number}», чтобы отправить КП клиенту.\n${this.priceHelp(order)}`,
       );
     }
 
-    await this.notifyManager(`🆕 Заявка на КП №${order.number}\n\n${summary}\n\n${contact}\n\nКП отправлено клиенту автоматически.`);
+    await this.notifyManager(`🆕 Заявка на КП №${order.number}\n\n${summary}\n\n${contact}\n\nКП отправлено клиенту автоматически.${order.items.length > priced.length ? `\n\n${this.priceHelp(order)}` : ''}`);
     return this.sendKP(order);
   }
 
@@ -424,7 +450,8 @@ export class SalesBot {
       this.sellerFor(order),
     );
     const { total } = totals(lines);
-    order.kp = { number, date: date.toISOString(), total, seller: this.sellerFor(order).key || 'aimag' };
+    // lines — то, что увидел клиент: счёт и накладная строятся только по ним, даже если цены потом правили.
+    order.kp = { number, date: date.toISOString(), total, lines, seller: this.sellerFor(order).key || 'aimag' };
     this.rememberPrices(order, number, date);
     order.status = 'kp_sent';
     const file = `${number}.pdf`;
@@ -435,7 +462,7 @@ export class SalesBot {
         (pending.length ? `\n\nПо позициям без цены (${pending.length}) уточняем у поставщиков и дополним сегодня.` : '') +
         '\n\nВсё устраивает? Нажмите «Согласен» — пришлём счёт на оплату.',
       [
-        { id: `agree:${order.number}`, title: '✅ Согласен' },
+        { id: `agree:${order.number}|${number}`, title: '✅ Согласен' },
         { id: 'manager', title: '👤 Менеджер' },
       ],
     );
@@ -506,6 +533,85 @@ export class SalesBot {
     }
   }
 
+  outdatedText(order) {
+    return `Это предложение обновлено. Действует ${order.kp.number} на ${money(order.kp.total)} ₸ — нажмите «Согласен» под ним.`;
+  }
+
+  priceHelp(order) {
+    const n = order.number;
+    const open = order.items.map((i, k) => (i.priceVat > 0 ? 0 : k + 1)).filter(Boolean);
+    return (
+      (open.length ? `❓ Без цены позиции: ${open.join(', ')}.\n` : '') +
+      `Цена с НДС: «цена ${n} ${open[0] ?? 1} 1500»\nОт закупа с НДС: «закуп ${n} ${open[0] ?? 1} 1200 20%» (или «1200 без ндс»)\nПосмотреть: «цены ${n}», отправить клиенту: «кп ${n}»`
+    );
+  }
+
+  // Позиции заявки с закупом и наценкой — только для менеджера.
+  priceTable(order) {
+    const rows = order.items.map((i, k) => {
+      const head = `${k + 1}. ${i.title} — ${i.qty} ${i.unit}`;
+      if (!(i.priceVat > 0)) return `${head}: ❓ нет цены`;
+      const cost = i.quote?.costVat;
+      return `${head} × ${money(i.priceVat)} = ${money(i.qty * i.priceVat)} ₸` + (cost > 0 ? ` (закуп ${money(cost)}, наценка ${Math.round((i.priceVat / cost - 1) * 100)}%)` : ' (закуп не указан)');
+    });
+    return `${rows.join('\n')}\n*Итого с НДС: ${money(totals(this.docLines(order)).total)} ₸*`;
+  }
+
+  // Заявка, в которой менеджер ещё может менять цены; иначе — текст отказа.
+  editable(number) {
+    const order = this.store.order(number);
+    if (!order) return { error: `Заявка №${number} не найдена.` };
+    if (order.invoice) return { error: `По заявке №${number} уже выставлен счёт ${order.invoice.number} — цены не меняю.` };
+    return { order };
+  }
+
+  showPrices(to, number) {
+    const order = this.store.order(number);
+    if (!order) return this.channel.text(to, `Заявка №${number} не найдена.`);
+    return this.channel.text(to, `Заявка №${number}\n${this.priceTable(order)}${order.invoice ? '' : `\n\n${this.priceHelp(order)}`}`);
+  }
+
+  // Одна или несколько строк: «цена 1023 2 1500», «закуп 1023 3 1200 без ндс 15%». Клиенту ничего не уходит до «кп <номер>».
+  async setPrices(to, text) {
+    const errors = [];
+    const touched = new Set();
+    for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      const m = line.match(/^(цена|закуп)\s*№?\s*(\d{3,})\s+(\d{1,3})\s+(.+)$/);
+      const parsed = m && parsePrice(m[4], m[1] === 'закуп');
+      if (!parsed) {
+        errors.push(`Не понял: «${line}»`);
+        continue;
+      }
+      const { order, error } = this.editable(Number(m[2]));
+      const item = order?.items[Number(m[3]) - 1];
+      if (!item) {
+        errors.push(error ?? `В заявке №${m[2]} нет позиции ${m[3]}`);
+        continue;
+      }
+      const value = parsed.noVat ? round2(parsed.value * (1 + VAT_RATE)) : parsed.value;
+      const costVat = m[1] === 'закуп' ? value : item.quote?.costVat;
+      item.priceVat = m[1] === 'закуп' ? round2(value * (1 + (parsed.markup ?? this.defaultMarkup))) : value;
+      item.price = round2(item.priceVat / (1 + VAT_RATE));
+      delete item.priceFromKp;
+      if (costVat > 0) {
+        const margin = round2(item.priceVat / costVat - 1);
+        item.quote = { ...item.quote, costVat, priceVat: item.priceVat, price: item.price, margin, needsApproval: margin < this.minMargin };
+      }
+      touched.add(order);
+    }
+    const parts = [...touched].map((o) => `Заявка №${o.number}\n${this.priceTable(o)}\n\nОтправить клиенту: «кп ${o.number}»`);
+    return this.channel.text(to, [errors.length ? `⚠️ ${errors.join('\n⚠️ ')}` : '', ...parts].filter(Boolean).join('\n\n'));
+  }
+
+  async resendKP(to, number) {
+    const { order, error } = this.editable(number);
+    if (error) return this.channel.text(to, error);
+    if (!this.company) return this.channel.text(to, 'Реквизиты продавца не заданы на сервере.');
+    if (!this.docLines(order).length) return this.channel.text(to, `В заявке №${number} нет ни одной цены.\n${this.priceHelp(order)}`);
+    await this.sendKP(order);
+    return this.channel.text(to, `✅ ${order.kp.number} по заявке №${number} на ${money(order.kp.total)} ₸ отправлено клиенту.`);
+  }
+
   async approveOrder(to, number) {
     const order = this.store.order(number);
     if (!order) return this.channel.text(to, `Заявка №${number} не найдена.`);
@@ -514,11 +620,14 @@ export class SalesBot {
     return this.channel.text(to, `✅ КП по заявке №${number} отправлено клиенту.`);
   }
 
-  askBuyer(to, s, number) {
+  askBuyer(to, s, number, kpNumber) {
     const order = this.store.order(number);
     if (!order || order.phone !== to || !order.kp) return this.channel.text(to, 'Не нашёл это предложение. Напишите «менеджер» — поможем.');
+    if (order.invoice) return this.channel.text(to, `Счёт № ${order.invoice.number} по этой заявке уже выставлен.`);
+    if (kpNumber && kpNumber !== order.kp.number) return this.channel.text(to, this.outdatedText(order));
     s.state = 'invoice_buyer';
-    s.invoiceOrder = number;
+    s.invoiceOrder = order.number;
+    s.invoiceKp = order.kp.number;
     return this.channel.text(
       to,
       '🧾 Отлично! Для счёта пришлите реквизиты покупателя одним сообщением:\n*БИН/ИИН, название, адрес*\n\nНапример: «060340007296, ТОО «Энерго», г. Актобе, ул. Бурабай, 139Б».\nЕсли покупаете как физлицо — напишите ФИО и ИИН.',
@@ -529,6 +638,7 @@ export class SalesBot {
     const order = this.store.order(s.invoiceOrder);
     s.state = 'idle';
     if (!order) return this.mainMenu(to, s);
+    if (s.invoiceKp && s.invoiceKp !== order.kp.number) return this.channel.text(to, this.outdatedText(order));
     const bin = text.match(/(?<!\d)\d{12}(?!\d)/)?.[0];
     const rest = text
       .replace(bin || '\u0000', '')
@@ -540,7 +650,7 @@ export class SalesBot {
     const date = this.now();
     const { mmdd, nn } = this.store.next('invoice', date);
     const number = `${mmdd}-${nn}`;
-    const lines = this.docLines(order);
+    const lines = order.kp.lines ?? this.docLines(order);
     const pdf = await this.docs.renderInvoice({ number, date, buyer, lines }, this.sellerFor(order));
     const { total } = totals(lines);
     order.buyer = buyer;
@@ -553,6 +663,35 @@ export class SalesBot {
       `🧾 Счёт № ${number} на ${money(total)} ₸ отправлен.\nПри оплате укажите номер и дату счёта. После оплаты пришлите, пожалуйста, платёжку в этот чат — сразу запустим отгрузку.`,
     );
     await this.notifyManagerDoc(pdf, file, `Счёт ${number} → ${buyer.text} (+${to}), заявка №${order.number}`);
+  }
+
+  // Оплата получена: готовим накладную (З-2) и черновик ЭСФ из тех же строк, что в счёте.
+  // ЭСФ подписывается ЭЦП в ИС ЭСФ вручную — бот только готовит данные.
+  async markPaid(to, number) {
+    const order = this.store.order(number);
+    if (!order) return this.channel.text(to, `Заявка №${number} не найдена.`);
+    if (!order.invoice) return this.channel.text(to, `Заявка №${number}: счёт ещё не выставлен.`);
+    if (order.waybill) return this.channel.text(to, `Заявка №${number}: накладная № ${order.waybill.number} уже сделана.`);
+    const date = this.now();
+    const { mmdd, nn } = this.store.next('waybill', date);
+    const wbNumber = `${mmdd}-${nn}`;
+    const lines = order.kp?.lines ?? this.docLines(order);
+    const seller = this.sellerFor(order);
+    const basis = `Счёт на оплату № ${order.invoice.number} от ${longDate(new Date(order.invoice.date))}`;
+    const pdf = await this.docs.renderWaybill({ number: wbNumber, date, buyer: order.buyer, basis, lines }, seller);
+    const esf = buildEsfDraft(order, lines, seller, date);
+    order.status = 'paid';
+    order.paidAt = date.toISOString();
+    order.waybill = { number: wbNumber, date: date.toISOString() };
+    order.esfDraft = esf;
+    this.store.save?.();
+    await this.channel.document(to, pdf, `Накладная_${wbNumber}.pdf`, `Накладная № ${wbNumber} по заявке №${number}`);
+    await this.channel.document(to, Buffer.from(JSON.stringify(esf, null, 2)), `ЭСФ_черновик_${wbNumber}.txt`, 'Черновик ЭСФ — данные для ИС ЭСФ', 'text/plain');
+    const warn = esf.warnings.length ? `\n⚠️ ${esf.warnings.join('; ')}` : '';
+    return this.channel.text(
+      to,
+      `✅ Заявка №${number} отмечена оплаченной.\nНакладная № ${wbNumber} и черновик ЭСФ на ${money(esf.totals.sumTotal)} ₸ (НДС ${money(esf.totals.vatSum)} ₸) готовы.\nЭСФ выпишите в ИС ЭСФ после отгрузки и подпишите ЭЦП.${warn}`,
+    );
   }
 
   async callManager(to, s) {

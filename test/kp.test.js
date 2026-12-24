@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { SalesBot } from '../src/bot.js';
+import { parsePrice, SalesBot } from '../src/bot.js';
 import { Store } from '../src/store.js';
 import { loadCatalog } from '../src/catalog.js';
 import { amountInWords, numberToWords, vatIncluded } from '../src/money.js';
@@ -40,7 +40,7 @@ test('ekt.kz: разбор поиска, подбор и цена −5%', () => 
   assert.equal(priceFromEkt(found[0], { ...pricing, ektDiscount: 0.1 }).needsApproval, true);
 });
 
-function setup({ discount = 0.2, sellers = null, store: givenStore = null, now = '2026-10-17T10:00:00' } = {}) {
+function setup({ approveAll = false, discount = 0.2, sellers = null, store: givenStore = null, now = '2026-10-17T10:00:00' } = {}) {
   const sent = [];
   const channel = {
     text: async (to, body) => sent.push({ to, type: 'text', body }),
@@ -57,7 +57,7 @@ function setup({ discount = 0.2, sellers = null, store: givenStore = null, now =
   };
   const store = givenStore ?? new Store(null);
   const company = { ...config.sellers.aimag, stampPath: '' };
-  const bot = new SalesBot({ channel, store, catalog, shop, ekt, company, sellers, pricing, now: () => new Date(now), logger: { error() {} } });
+  const bot = new SalesBot({ channel, store, catalog, shop, ekt, company, sellers, pricing, approveAll, now: () => new Date(now), logger: { error() {} } });
   return { store, sent, say: (m, from = PHONE) => bot.handle({ from, ...m }) };
 }
 
@@ -101,6 +101,22 @@ test('ekt.kz → заявка → КП в PDF → «Согласен» → сч�
   assert.equal(order.buyer.text, 'БИН 060340007296, ТОО «Тест», г. Актобе, ул. Бурабай, 139Б');
   const inv = sent.findLast((m) => m.type === 'document' && m.to === PHONE);
   assert.equal(inv.filename, 'Счет_1017-01.pdf');
+
+  // Оплата → накладная + черновик ЭСФ менеджеру, из тех же строк, что счёт
+  await say({ text: `оплачено ${order.number}` }, shop.managerPhone);
+  assert.equal(order.status, 'paid');
+  assert.equal(order.waybill.number, '1017-01');
+  const wb = sent.find((m) => m.filename === 'Накладная_1017-01.pdf');
+  assert.equal(wb.to, shop.managerPhone);
+  assert.equal(wb.pdf.subarray(0, 4).toString(), '%PDF');
+  const esf = JSON.parse(sent.find((m) => m.filename === 'ЭСФ_черновик_1017-01.txt').pdf.toString());
+  assert.equal(esf.buyer.tin, '060340007296');
+  assert.equal(esf.totals.sumTotal, 127700);
+  assert.equal(esf.totals.vatSum, vatIncluded(127700));
+  assert.equal(esf.items[0].vatRate, 16);
+  assert.equal(esf.warnings.length, 0);
+  await say({ text: `оплачено ${order.number}` }, shop.managerPhone);
+  assert.match(sent.at(-1).body, /уже сделана/);
 });
 
 test('низкая прибыль: КП только после «ок <номер>» менеджера', async () => {
@@ -201,4 +217,59 @@ test('продавец по умолчанию — ИП Bereke с реквизи
 test('номер клиента в КП — в блоке покупателя, в удобном виде', () => {
   assert.equal(formatPhone('+77010001122'), '+7\u00a0701\u00a0000-11-22');
   assert.equal(formatPhone('12345'), '12345');
+});
+
+test('разбор цены из команды менеджера', () => {
+  assert.deepEqual(parsePrice('1 500'), { value: 1500, noVat: false });
+  assert.deepEqual(parsePrice('1200,50 без ндс 15%', true), { value: 1200.5, noVat: true, markup: 0.15 });
+  assert.equal(parsePrice('12 500 000 тг').value, 12500000);
+  for (const bad of ['1.500', '0', 'abc', '100 15%', '15 20']) assert.equal(parsePrice(bad), null, bad);
+});
+
+test('менеджер ставит цены → новое КП; старое «Согласен» не действует, счёт — по отправленному КП', async () => {
+  const { store, sent, say } = setup();
+  const mgr = (text) => say({ text }, shop.managerPhone);
+  await orderFromEkt(say, sent);
+  const order = store.data.orders[0];
+  const n = order.number;
+  const oldAgree = sent.findLast((m) => m.to === PHONE && m.type === 'buttons').buttons[0].id;
+  order.items.push({ id: 'spec-1', title: 'Траверса ТМ-5', sku: '', unit: 'шт', qty: 2, price: 0, priceVat: 0, inStock: false, source: 'spec' });
+
+  const before = sent.filter((m) => m.to === PHONE).length;
+  await mgr(`закуп ${n} 2 1000 без ндс\nцена ${n} 9 100`);
+  assert.equal(order.items[1].priceVat, 1392); // 1000 × 1.16 × 1.2
+  assert.match(sent.at(-1).body, /нет позиции 9/);
+  assert.match(sent.at(-1).body, /закуп 1 160,00, наценка 20%/);
+  assert.equal(sent.filter((m) => m.to === PHONE).length, before, 'до «кп» клиенту ничего не уходит');
+
+  await mgr(`кп ${n}`);
+  assert.equal(order.kp.number, 'КП-1017-02');
+  assert.equal(order.kp.total, 127700 + 2784);
+  assert.doesNotMatch(sent.filter((m) => m.to === PHONE).map((m) => m.body ?? m.caption).join('\n'), /закуп|наценка/i, 'закуп клиенту не виден');
+
+  await say({ replyId: oldAgree });
+  assert.match(sent.at(-1).body, /обновлено[\s\S]*КП-1017-02/);
+  await say({ replyId: sent.findLast((m) => m.to === PHONE && m.type === 'buttons').buttons[0].id });
+  await mgr(`цена ${n} 2 9999`); // правка без отправки в счёт не попадает
+  await say({ text: 'БИН 060340007296, ТОО «Тест», г. Актобе' });
+  assert.equal(order.invoice.total, order.kp.total);
+  await mgr(`цена ${n} 2 5`);
+  assert.match(sent.at(-1).body, /уже выставлен счёт/);
+});
+
+test('APPROVE_ALL_KP: любое КП ждёт «ок»', async () => {
+  const { store, sent, say } = setup({ approveAll: true });
+  await orderFromEkt(say, sent);
+  const order = store.data.orders[0];
+  assert.equal(order.status, 'awaiting_approval');
+  assert.ok(!sent.some((m) => m.type === 'document'));
+  await say({ text: `ок ${order.number}` }, shop.managerPhone);
+  assert.equal(order.status, 'kp_sent');
+});
+
+test('клиент не может менять цены командами менеджера', async () => {
+  const { store, sent, say } = setup();
+  await orderFromEkt(say, sent);
+  await say({ text: `цена ${store.data.orders[0].number} 1 1` });
+  assert.equal(store.data.orders[0].items[0].priceVat, 1277);
 });

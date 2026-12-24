@@ -27,9 +27,9 @@ export class SimulatorChannel {
     this.#push(to, { type: 'list', body: limitBody(body), buttonText: limitButtonLabel(buttonText), rows: limitRows(rows) });
   }
 
-  async document(to, buffer, filename, caption = '') {
+  async document(to, buffer, filename, caption = '', mime = 'application/pdf') {
     const id = crypto.randomUUID();
-    this.files.set(id, { buffer, filename });
+    this.files.set(id, { buffer, filename, mime });
     if (this.files.size > this.maxFiles) this.files.delete(this.files.keys().next().value);
     this.#push(to, { type: 'document', fileId: id, filename, caption: limitBody(caption), size: buffer.length });
   }

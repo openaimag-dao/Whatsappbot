@@ -14,6 +14,8 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
+      - key: TZ
+        value: Asia/Almaty       # даты и номера документов — по Казахстану
       - key: DB_PATH
         value: /var/data/db.json
       # --- WhatsApp Cloud API ---
@@ -55,6 +57,10 @@ services:
       # --- Продавцы и память цен ---
       - key: DEFAULT_SELLER
         value: bereke
+      - key: APPROVE_ALL_KP
+        value: "true"            # на время запуска: каждое КП — после «ок <номер>» менеджера
+      - key: DEFAULT_MARKUP
+        value: "0.2"
       - key: PRICE_MEMORY_DAYS
         value: "30"
       - key: BEREKE_STAMP_PATH

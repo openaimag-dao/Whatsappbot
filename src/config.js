@@ -33,6 +33,10 @@ export const config = {
   defaultSeller: env.DEFAULT_SELLER || 'bereke',
   // Цена, уже отправленная клиенту в КП, повторяется в следующих КП на эту позицию N дней
   priceMemoryDays: Number(env.PRICE_MEMORY_DAYS ?? 30),
+  // true — каждое КП уходит клиенту только после «ок <номер>» от менеджера
+  approveAll: env.APPROVE_ALL_KP === 'true',
+  // Наценка для команды «закуп», если менеджер не указал процент
+  defaultMarkup: Number(env.DEFAULT_MARKUP ?? 0.2),
   pricing: {
     // Цена клиенту = цена ekt.kz × (1 − EKT_UNDERCUT)
     ektUndercut: Number(env.EKT_UNDERCUT ?? 0.05),
