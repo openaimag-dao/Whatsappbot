@@ -38,8 +38,6 @@ services:
         value: Пн–Пт, 09:00–18:00
       - key: MANAGER_PHONE
         sync: false
-      - key: COMPANY_EMAIL
-        value: sales@aimag.kz
       # --- AI ---
       - key: ANTHROPIC_API_KEY
         sync: false
@@ -56,21 +54,9 @@ services:
         value: /var/data/stamp_sign.png
       # --- Продавцы и память цен ---
       - key: DEFAULT_SELLER
-        value: aimag
+        value: bereke
       - key: PRICE_MEMORY_DAYS
         value: "30"
-      - key: BEREKE_NAME
-        sync: false
-      - key: BEREKE_DIRECTOR
-        sync: false
-      - key: BEREKE_ADDRESS
-        sync: false
-      - key: BEREKE_BANK
-        sync: false
-      - key: BEREKE_BIK
-        sync: false
-      - key: BEREKE_IIK
-        sync: false
       - key: BEREKE_STAMP_PATH
         value: /var/data/stamp_bereke.png
       # --- ekt.kz ---
