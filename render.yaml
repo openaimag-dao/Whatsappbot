@@ -66,6 +66,19 @@ services:
       - key: BEREKE_STAMP_PATH
         value: /var/data/stamp_bereke.png
       # --- ekt.kz ---
+      # --- Поставщики: Gmail ---
+      - key: GMAIL_CLIENT_ID
+        sync: false
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      - key: GMAIL_FROM
+        sync: false
+      - key: MAIL_POLL_MS
+        value: "300000"
+      - key: SUPPLIER_DELIVERY_PCT
+        value: "0.05"
       - key: FIRECRAWL_API_KEY
         sync: false
       - key: EKT_UNDERCUT

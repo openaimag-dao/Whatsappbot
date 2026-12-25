@@ -8,6 +8,8 @@ import { SalesAssistant } from './ai.js';
 import { SalesBot } from './bot.js';
 import { EktClient } from './ekt.js';
 import { SpecReader } from './spec.js';
+import { GmailMailer } from './mail.js';
+import { OfferReader, Procurement } from './procurement.js';
 import { extractMessages, isValidSignature } from './webhook.js';
 
 // Сборка приложения: общие каталог/хранилище/AI и по боту на каждый канал.
@@ -23,7 +25,17 @@ export function createApp(config = defaultConfig, deps = {}) {
 
   const ekt = deps.ekt !== undefined ? deps.ekt : new EktClient({ ...config.firecrawl, pricing: config.pricing });
   const spec = deps.spec !== undefined ? deps.spec : config.ai.apiKey ? new SpecReader(config.ai) : null;
-  const common = { store, catalog, assistant, ekt, spec, company: config.company, sellers: config.sellers, pricing: config.pricing, priceMemoryDays: config.priceMemoryDays, approveAll: config.approveAll, defaultMarkup: config.defaultMarkup, ...(deps.botOptions ?? {}) };
+  const procurement =
+    deps.procurement !== undefined
+      ? deps.procurement
+      : new Procurement({
+          store,
+          mailer: config.gmail ? new GmailMailer(config.gmail) : null,
+          reader: config.ai.apiKey ? new OfferReader(config.ai) : null,
+          shop: config.shop,
+          pricing: config.procurement,
+        });
+  const common = { store, catalog, assistant, ekt, spec, procurement, company: config.company, sellers: config.sellers, pricing: config.pricing, priceMemoryDays: config.priceMemoryDays, approveAll: config.approveAll, defaultMarkup: config.defaultMarkup, ...(deps.botOptions ?? {}) };
 
   // Сообщения одного клиента обрабатываем строго по очереди.
   const queues = new Map();
@@ -141,5 +153,5 @@ export function createApp(config = defaultConfig, deps = {}) {
     res.json(store.data.orders),
   );
 
-  return { app, bot, simBot, sim, store, catalog, assistant, ekt, spec };
+  return { app, bot, simBot, sim, store, catalog, assistant, ekt, spec, procurement };
 }

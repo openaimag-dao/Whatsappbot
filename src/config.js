@@ -47,6 +47,23 @@ export const config = {
     // Ниже этой прибыли (от закупки) позиция уходит менеджеру на подтверждение
     minMargin: Number(env.MIN_MARGIN ?? 0.1),
   },
+  // Запросы цен у других поставщиков: письма через Gmail, ответы разбирает Claude.
+  procurement: {
+    // Наценка к закупке с доставкой; по умолчанию как у «закуп …» (DEFAULT_MARKUP, 20%)
+    targetMargin: Number(env.SUPPLIER_MARGIN ?? env.DEFAULT_MARKUP ?? 0.2),
+    // Доставка до Шымкента, если поставщик её не назвал: доля от закупки без НДС
+    deliveryPct: Number(env.SUPPLIER_DELIVERY_PCT ?? 0.05),
+    maxSuppliers: Number(env.SUPPLIER_MAX ?? 5),
+  },
+  gmail: {
+    clientId: env.GMAIL_CLIENT_ID || '',
+    clientSecret: env.GMAIL_CLIENT_SECRET || '',
+    refreshToken: env.GMAIL_REFRESH_TOKEN || '',
+    // Отправитель, например «AIMAG ELECTRIC <openaimag@gmail.com>»; пусто — адрес аккаунта
+    from: env.GMAIL_FROM || '',
+  },
+  // Как часто проверять почту на ответы поставщиков, мс (0 — только по команде «почта»)
+  mailPollMs: Number(env.MAIL_POLL_MS ?? 5 * 60 * 1000),
   firecrawl: {
     apiKey: env.FIRECRAWL_API_KEY || '',
     apiUrl: env.FIRECRAWL_API_URL || 'https://api.firecrawl.dev/v2/scrape',
