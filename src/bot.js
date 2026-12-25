@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import { formatPrice } from './catalog.js';
+import { formatPrice, normalize } from './catalog.js';
 import { buildEsfDraft, longDate, renderInvoice, renderKP, renderWaybill, totals } from './documents.js';
 import { money, round2, VAT_RATE } from './money.js';
 import { convertQty, excelToText } from './spec.js';
+import { looksLikeRequest, parseRequestText } from './request.js';
 
 const MENU_WORDS = ['меню', 'menu', 'start', 'старт', 'привет', 'здравствуйте', 'сәлем', 'салем', 'hi', 'hello', '/start'];
 const MAX_HISTORY = 12;
@@ -171,6 +172,8 @@ export class SalesBot {
       return this.showOrderSummary(from, s);
     }
 
+    // Заявка списком: «ВВГнг 3х2,5 — 200 м» (строки с количеством) → сразу в заявку с ценами
+    if (text && looksLikeRequest(text)) return this.textRequest(from, s, text);
     if (text) return this.freeText(from, s, text);
     return this.mainMenu(from, s);
   }
@@ -791,6 +794,26 @@ export class SalesBot {
     }
     if (!extracted.positions.length) return fallback('позиции не найдены');
 
+    return this.applyPositions(to, s, extracted, 'спецификацию');
+  }
+
+  // Заявка текстом. С Claude — разбор моделью (понимает любой формат), без него или при ошибке — разбор строк.
+  async textRequest(to, s, text) {
+    let extracted = null;
+    if (this.spec) {
+      try {
+        extracted = await this.spec.extract([], text);
+      } catch (err) {
+        this.log.error('Разбор заявки текстом:', err.message);
+      }
+    }
+    if (!extracted?.positions?.length) extracted = { positions: parseRequestText(text), note: '' };
+    if (!extracted.positions.length) return this.freeText(to, s, text);
+    return this.applyPositions(to, s, extracted, 'заявку');
+  }
+
+  // Позиции (из файла или текста) → кандидаты → подбор → найденные в заявку, остальные «уточним у поставщиков».
+  async applyPositions(to, s, extracted, what) {
     const positions = await this.findCandidates(extracted.positions);
     const matches = await this.matchSpec(positions);
     await this.matchOnEkt(positions, matches);
@@ -820,9 +843,9 @@ export class SalesBot {
     const foundLines = found.map(
       (f) => `✅ ${f.product.title} — ${f.qty} ${f.product.unit}${f.product.price > 0 ? `, ${this.price(f.product)}` : ', цена по запросу'}${f.kind === 'analog' ? ' (аналог)' : ''}`,
     );
-    const missingLines = missing.map((m) => `🔎 ${m.p.name} — ${m.p.qty} ${m.p.unit}`);
+    const missingLines = missing.map((m) => `🔎 ${m.p.name} — ${m.p.qty} ${m.p.unit}${m.comment?.startsWith('уточните') ? `\n   ❔ ${m.comment}` : ''}`);
     const text =
-      `📋 Разобрал спецификацию: *${positions.length}* поз.\n\n` +
+      `📋 Разобрал ${what}: *${positions.length}* поз.\n\n` +
       (found.length ? `*Есть у нас (${found.length}):*\n${foundLines.join('\n')}\n\n` : '') +
       (missing.length ? `*Уточним у поставщиков (${missing.length}):*\n${missingLines.join('\n')}\n\n` : '') +
       (sum > 0 ? `Ориентировочно по найденным: *${formatPrice(sum, this.shop.currency)}* без НДС.\n` : '') +
@@ -878,12 +901,31 @@ export class SalesBot {
   }
 
   async matchSpec(positions) {
+    if (!this.spec) return this.localMatch(positions);
     try {
       return await this.spec.match(positions);
     } catch (err) {
       this.log.error('Подбор позиций:', err.message);
-      return positions.map(() => ({ productId: null, kind: 'none', comment: '' }));
+      return this.localMatch(positions);
     }
+  }
+
+  // Подбор без модели: товар каталога, в названии которого есть все слова позиции; иначе первый товар ekt.kz
+  // (там поиск и так требует все слова). Похожие, но не точные товары не подставляем — уточнит поставщик.
+  localMatch(positions) {
+    return positions.map((p) => {
+      const ids = new Set(p.candidates.map((c) => c.id));
+      const { items, exact } = this.catalog.search(p.query, 3);
+      if (exact && items[0] && ids.has(items[0].id)) {
+        // Однозначно: единственный товар или название совпадает с запросом (с точностью до «Кабель»/«Провод»)
+        const flat = (t) => normalize(t).replace(/^(кабель|провод)\s+/, '').replace(/\s+/g, '');
+        if (items.length === 1 || flat(items[0].title) === flat(p.query)) return { productId: items[0].id, kind: 'exact', comment: '' };
+        return { productId: null, kind: 'none', comment: `уточните: ${items.map((i) => i.title).join('; ')}` };
+      }
+      const ekt = p.candidates.find((c) => c.source === 'ekt');
+      if (ekt && p.candidates.every((c) => c.source === 'ekt')) return { productId: ekt.id, kind: 'exact', comment: '' };
+      return { productId: null, kind: 'none', comment: '' };
+    });
   }
 
   // Порядок поиска: каталог → ekt.kz → другие поставщики. Позиции, для которых в каталоге нашлись

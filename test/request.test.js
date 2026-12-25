@@ -1,0 +1,96 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { SalesBot } from '../src/bot.js';
+import { Store } from '../src/store.js';
+import { loadCatalog } from '../src/catalog.js';
+import { config } from '../src/config.js';
+import { looksLikeRequest, parseRequestText } from '../src/request.js';
+
+const catalog = loadCatalog(new URL('../data/catalog.json', import.meta.url).pathname);
+const shop = { name: 'AIMAG ELECTRIC', currency: '₸', phone: '+7 705 615-17-17', hours: 'Пн–Пт', managerPhone: '70000000000' };
+const PHONE = '77010001122';
+
+test('разбор заявки текстом: разные форматы строк', () => {
+  const p = parseRequestText('Здравствуйте, нужно КП:\n1. ВВГнг 3х2,5 — 200 м\n2) автомат 25А 10шт\n- Изолятор ШФ-20Г: 40\n200 м СИП-4 4х16\nПровод СИП-2 3х50+1х54,6 — 1,2 км\nКабель ВВГнг 3х2,5 мм2 100 м');
+  assert.deepEqual(
+    p.map((x) => [x.name, x.qty, x.unit]),
+    [
+      ['ВВГнг 3х2,5', 200, 'м'],
+      ['автомат 25А', 10, 'шт'],
+      ['Изолятор ШФ-20Г', 40, 'шт'],
+      ['СИП-4 4х16', 200, 'м'],
+      ['Провод СИП-2 3х50+1х54,6', 1.2, 'км'],
+      ['Кабель ВВГнг 3х2,5 мм2', 100, 'м'],
+    ],
+  );
+  assert.equal(p.at(-1).query, 'Кабель ВВГнг 3х2,5', '«мм2» не мешает поиску');
+});
+
+test('не заявка: поиск и вопросы остаются поиском', () => {
+  for (const t of ['автомат 25А', 'кабель 2.5 мм', 'ВВГнг 3х2,5', 'Сколько стоит доставка в Алматы 2 дня?', 'СИП-4 4х16', 'привет']) {
+    assert.equal(looksLikeRequest(t), false, t);
+  }
+  assert.equal(looksLikeRequest('ВВГнг 3х2,5 200 м'), true);
+});
+
+function setup({ spec = null } = {}) {
+  const sent = [];
+  const channel = {
+    text: async (to, body) => sent.push({ to, type: 'text', body }),
+    buttons: async (to, body, buttons) => sent.push({ to, type: 'buttons', body, buttons }),
+    list: async (to, body, _b, rows) => sent.push({ to, type: 'list', body, rows }),
+    document: async (to, pdf, filename) => sent.push({ to, type: 'document', pdf, filename }),
+  };
+  const store = new Store(null);
+  const company = { ...config.sellers.bereke, stampPath: '' };
+  const bot = new SalesBot({ channel, store, catalog, shop, spec, company, sellers: { bereke: company }, now: () => new Date('2026-12-25T10:00:00'), logger: { error() {} } });
+  return { store, sent, say: (m) => bot.handle({ from: PHONE, ...m }) };
+}
+
+test('список текстом без Claude → заявка → КП → «Согласен» → счёт', async () => {
+  const { store, sent, say } = setup();
+  await say({ text: 'Здравствуйте, нужно КП:\nВВГнг 3х2,5 — 200 м\nавтомат 25А — 10 шт\nИзолятор ШФ-20Г 40 шт\nРазъединитель РЛНД-10/1000 — 2 шт' });
+  const summary = sent.at(-1);
+  assert.match(summary.body, /Разобрал заявку: \*4\* поз\./);
+  assert.match(summary.body, /✅ Кабель ВВГ нг 3×2,5 — 200 м/);
+  assert.match(summary.body, /✅ Изолятор ШФ-20Г — 40 шт/);
+  // Несколько подходящих товаров — не угадываем, просим уточнить
+  assert.match(summary.body, /🔎 автомат 25А — 10 шт\n   ❔ уточните: .*ВА96-29/);
+  assert.match(summary.body, /🔎 Разъединитель РЛНД-10\/1000 — 2 шт/);
+  assert.ok(summary.buttons.some((b) => b.id === 'checkout'));
+
+  for (const m of [{ replyId: 'checkout' }, { text: 'Ерлан, ТОО Тест' }, { text: 'Шымкент' }, { replyId: 'no_comment' }, { replyId: 'confirm_order' }]) await say(m);
+  const order = store.data.orders[0];
+  assert.equal(order.items.length, 4);
+  assert.equal(order.status, 'kp_sent');
+  assert.equal(order.kp.lines.length, 2, 'в КП — позиции с ценой');
+  const offer = sent.findLast((m) => m.to === PHONE && m.type === 'buttons');
+  assert.match(offer.body, /По позициям без цены \(2\) уточняем у поставщиков/);
+
+  await say({ replyId: offer.buttons[0].id });
+  await say({ text: '060340007296, ТОО «Энерго», г. Актобе, ул. Бурабай, 139Б' });
+  assert.equal(order.status, 'invoice_sent');
+  assert.ok(sent.some((m) => m.to === PHONE && m.type === 'document' && /^Счет_/.test(m.filename)));
+});
+
+test('с Claude заявку текстом разбирает модель', async () => {
+  const calls = [];
+  const spec = {
+    extract: async (files, text) => {
+      calls.push({ files: files.length, text });
+      return { positions: [{ name: 'Изолятор ШФ-20Г', query: 'Изолятор ШФ-20Г', codes: ['ШФ-20Г'], qty: 40, unit: 'шт' }], note: '' };
+    },
+    match: async (positions) => positions.map((p) => ({ productId: p.candidates[0]?.id ?? null, kind: 'exact', comment: '' })),
+  };
+  const { sent, say } = setup({ spec });
+  await say({ text: 'нужны изоляторы шф20г сорок штук\nи скобы — 10 шт' });
+  assert.deepEqual(calls, [{ files: 0, text: 'нужны изоляторы шф20г сорок штук\nи скобы — 10 шт' }]);
+  assert.match(sent.at(-1).body, /Разобрал заявку: \*1\* поз\.[\s\S]*Изолятор ШФ-20Г — 40 шт/);
+});
+
+test('Claude не ответил — разбор строк', async () => {
+  const spec = { extract: async () => { throw new Error('overloaded'); }, match: async () => { throw new Error('overloaded'); } };
+  const { sent, say } = setup({ spec });
+  await say({ text: 'Изолятор ШФ-20Г 40 шт\nВВГнг 3х2,5 — 200 м' });
+  assert.match(sent.at(-1).body, /Разобрал заявку: \*2\* поз\.[\s\S]*Есть у нас \(2\)/);
+});
