@@ -3,6 +3,7 @@ import { formatPrice, normalize } from './catalog.js';
 import { buildEsfDraft, longDate, renderInvoice, renderKP, renderWaybill, totals } from './documents.js';
 import { money, round2, VAT_RATE } from './money.js';
 import { convertQty, excelToText } from './spec.js';
+import { Procurement } from './procurement.js';
 import { looksLikeRequest, parseRequestText } from './request.js';
 
 const MENU_WORDS = ['меню', 'menu', 'start', 'старт', 'привет', 'здравствуйте', 'сәлем', 'салем', 'hi', 'hello', '/start'];
@@ -35,7 +36,10 @@ export class SalesBot {
     approveAll = false, defaultMarkup = 0.2,
     docs = { renderKP, renderInvoice, renderWaybill },
     spec = null, specBatchMs = 0, defer = (_key, fn) => fn(), source = 'whatsapp', now = () => new Date(), logger = console,
+    procurement = null,
   }) {
+    // Запросы цен у других поставщиков (письма, разбор ответов). null — выключено.
+    this.procurement = procurement;
     this.channel = channel;
     this.spec = spec;
     // Клиент часто шлёт спецификацию несколькими фото подряд — ждём паузу и разбираем всё вместе.
@@ -107,6 +111,10 @@ export class SalesBot {
       if (/^(цена|закуп)\s/.test(lower)) return this.setPrices(from, lower);
       const kp = lower.match(/^кп\s*№?\s*(\d{3,})$/);
       if (kp) return this.resendKP(from, Number(kp[1]));
+      if (this.procurement) {
+        const handled = await this.supplierCommand(from, text, lower);
+        if (handled !== false) return handled;
+      }
     }
 
     // Клиент общается с менеджером — бот молчит, пока не попросят меню.
@@ -431,7 +439,8 @@ export class SalesBot {
         to,
         `🎉 Заявка *№${order.number}* принята!\nМенеджер проверит наличие и пришлёт коммерческое предложение в рабочее время (${this.shop.hours}).\n\nСрочно? Звоните: ${this.shop.phone}`,
       );
-      return this.notifyManager(`🆕 Заявка на КП №${order.number}\n\n${summary}\n\n${contact}${this.company ? `\n\n${this.priceHelp(order)}` : ''}`);
+      await this.notifyManager(`🆕 Заявка на КП №${order.number}\n\n${summary}\n\n${contact}${this.company ? `\n\n${this.priceHelp(order)}` : ''}`);
+      return this.requestQuotes(order);
     }
 
     // Прибыль по ценам ekt.kz ниже минимума — КП уходит только после подтверждения менеджера.
@@ -442,13 +451,15 @@ export class SalesBot {
         `🎉 Заявка *№${order.number}* принята! Проверяем цены и наличие — коммерческое предложение пришлём в течение рабочего дня (${this.shop.hours}).`,
       );
       const low = risky.length ? `\n\n⚠️ Прибыль ниже минимума: ${risky.map((i) => i.title).join('; ')}` : '';
-      return this.notifyManager(
+      await this.notifyManager(
         `🆕 Заявка на КП №${order.number} ждёт проверки\n\n${contact}${low}\n\n${this.priceTable(order)}\n\nОтветьте «ок ${order.number}», чтобы отправить КП клиенту.\n${this.priceHelp(order)}`,
       );
+      return this.requestQuotes(order);
     }
 
     await this.notifyManager(`🆕 Заявка на КП №${order.number}\n\n${summary}\n\n${contact}\n\nКП отправлено клиенту автоматически.${order.items.length > priced.length ? `\n\n${this.priceHelp(order)}` : ''}`);
-    return this.sendKP(order);
+    await this.sendKP(order);
+    return this.requestQuotes(order);
   }
 
   // Строки документа из позиций заявки (только с ценой).
@@ -462,7 +473,7 @@ export class SalesBot {
         unit: i.unit,
         priceVat: i.priceVat,
         status: i.inStock ? 'stock' : 'order',
-        leadTime: i.inStock ? '' : 'срок уточним',
+        leadTime: i.inStock ? '' : i.leadDays ? `${i.leadDays} дн.` : 'срок уточним',
       }));
   }
 
@@ -649,9 +660,153 @@ export class SalesBot {
   async approveOrder(to, number) {
     const order = this.store.order(number);
     if (!order) return this.channel.text(to, `Заявка №${number} не найдена.`);
+    if (order.supplierDraft) return this.applySupplierDraft(to, order);
     if (order.status !== 'awaiting_approval') return this.channel.text(to, `Заявка №${number}: статус «${order.status}», подтверждение не требуется.`);
     await this.sendKP(order);
     return this.channel.text(to, `✅ КП по заявке №${number} отправлено клиенту.`);
+  }
+
+  // --- Другие поставщики (src/procurement.js) ---
+
+  // Позиции без цены → письма поставщикам. Менеджер видит, кому ушёл запрос.
+  async requestQuotes(order) {
+    if (!this.procurement || !Procurement.pendingItems(order).length) return;
+    let res;
+    try {
+      res = await this.procurement.request(order);
+    } catch (err) {
+      this.log.error('Запрос поставщикам:', err.message);
+      return this.notifyManager(`⚠️ Запрос поставщикам по №${order.number} не ушёл: ${err.message}`);
+    }
+    if (!res) return;
+    const n = Procurement.pendingItems(order).length;
+    const hint = `Ответ поставщика по телефону/WhatsApp: «ответ ${order.number} <текст ответа>».`;
+    if (!this.procurement.canMail) {
+      return this.notifyManager(`📨 №${order.number}: ${n} поз. без цены. Почта не подключена — запросите цены сами.\n${hint}`);
+    }
+    if (!res.sent.length && !res.rfq.suppliers.length) {
+      return this.notifyManager(`📨 №${order.number}: ${n} поз. без цены, а поставщиков в списке нет.\nДобавьте: «поставщик email@company.kz Название; кабель, провод», затем «запрос ${order.number}».\n${hint}`);
+    }
+    const names = res.sent.map((s) => s.name).join(', ');
+    return this.notifyManager(
+      `📨 №${order.number}: запрос цен на ${n} поз. отправлен${names ? `: ${names}` : ' ранее'}.` +
+        (res.failed.length ? `\n⚠️ Не ушло: ${res.failed.map((s) => s.email).join(', ')}` : '') +
+        `\nОтветы разберу автоматически и пришлю черновик. ${hint}`,
+    );
+  }
+
+  // Команды менеджера по поставщикам. false — не команда.
+  async supplierCommand(to, text, lower) {
+    const p = this.procurement;
+    let m = text.match(/^поставщик\s+(\S+@\S+)\s*([^;]*)(?:;\s*(.*))?$/is);
+    if (m) {
+      const keywords = (m[3] || '').split(',').map((k) => k.trim()).filter(Boolean);
+      const s = p.addSupplier({ email: m[1], name: m[2].trim(), keywords });
+      return this.channel.text(to, `✅ Поставщик ${s.name} <${s.email}>${s.keywords.length ? `, позиции: ${s.keywords.join(', ')}` : ' (все позиции)'}.`);
+    }
+    if (lower === 'поставщики') {
+      const list = p.suppliers();
+      return this.channel.text(
+        to,
+        list.length
+          ? `📇 Поставщики (${list.length}):\n${list.map((s) => `• ${s.name} <${s.email}>${s.keywords?.length ? ` — ${s.keywords.join(', ')}` : ''}`).join('\n')}`
+          : 'Список поставщиков пуст. Добавьте: «поставщик email@company.kz Название; кабель, провод».',
+      );
+    }
+    m = lower.match(/^запрос\s*№?\s*(\d{3,})$/);
+    if (m) {
+      const order = this.store.order(Number(m[1]));
+      if (!order) return this.channel.text(to, `Заявка №${m[1]} не найдена.`);
+      if (!Procurement.pendingItems(order).length) return this.channel.text(to, `В заявке №${m[1]} нет позиций без цены.`);
+      return this.requestQuotes(order);
+    }
+    if (lower === 'почта') {
+      const n = await this.checkSupplierMail();
+      return n ? undefined : this.channel.text(to, p.canMail ? 'Новых ответов поставщиков нет.' : 'Почта не подключена (GMAIL_* в .env).');
+    }
+    m = text.match(/^ответ\s*№?\s*(\d{3,})[\s:,-]+([\s\S]+)$/i);
+    if (m) {
+      const number = Number(m[1]);
+      const order = this.store.order(number);
+      if (!order) return this.channel.text(to, `Заявка №${number} не найдена.`);
+      if (!p.rfq(number)) await p.request(order);
+      if (!p.rfq(number)) return this.channel.text(to, `В заявке №${number} нет позиций без цены.`);
+      try {
+        await p.addOffer(number, m[2], { source: 'manager' });
+      } catch (err) {
+        return this.channel.text(to, `Не смог разобрать ответ: ${err.message}`);
+      }
+      return this.supplierDraft(order);
+    }
+    return false;
+  }
+
+  // Проверить почту и прислать черновики по заявкам с новыми ответами. → число заявок.
+  async checkSupplierMail() {
+    if (!this.procurement?.canMail) return 0;
+    const open = Object.keys(this.store.data.rfqs || {})
+      .map(Number)
+      .filter((n) => {
+        const o = this.store.order(n);
+        return o && !o.invoice && Procurement.pendingItems(o).length;
+      });
+    const updated = await this.procurement.pollMail(open);
+    for (const n of updated) await this.supplierDraft(this.store.order(n));
+    this.store.save();
+    return updated.length;
+  }
+
+  // Черновик дополнения КП: лучшее предложение по каждой позиции → менеджеру на «ок <номер>».
+  async supplierDraft(order) {
+    const rows = this.procurement.best(order.number);
+    const rfq = this.procurement.rfq(order.number);
+    const found = rows.filter((r) => r.best);
+    const replied = rfq.offers.length;
+    const head = `📦 №${order.number}: ответы поставщиков (${replied}${rfq.suppliers.length ? ` из ${rfq.suppliers.length}` : ''}).`;
+    if (!found.length) {
+      delete order.supplierDraft;
+      const skipped = rfq.offers.filter((o) => o.currency && o.currency !== 'KZT').length;
+      return this.notifyManager(`${head}\nЦен по позициям пока нет.${skipped ? `\n⚠️ ${skipped} ответ(а) не в тенге — пересчитайте и пришлите «ответ ${order.number} …» в тенге.` : ''}`);
+    }
+    order.supplierDraft = found.map((r) => ({
+      id: r.item.id, supplier: r.best.supplier, price: r.best.price, priceVat: r.best.priceVat, costNet: r.best.costNet, delivery: r.best.delivery,
+      margin: r.best.margin, leadDays: r.best.leadDays, comment: r.best.comment,
+    }));
+    const pct = (x) => `${Math.round(x * 100)}%`;
+    const lines = found.map((r) => {
+      const b = r.best;
+      return `• ${r.item.title} — ${r.item.qty} ${r.item.unit}\n  ${b.supplier}${r.offers > 1 ? ` (лучшее из ${r.offers})` : ''}: закупка ${money(b.costNet)} без НДС + доставка ${money(b.delivery)}, наценка ${pct(b.margin)} → *${money(b.priceVat)} ₸* с НДС, ${b.leadDays ? `${b.leadDays} дн.` : 'со склада'}${b.comment ? `\n  ℹ️ ${b.comment}` : ''}`;
+    });
+    const missing = rows.filter((r) => !r.best).map((r) => `• ${r.item.title}`);
+    const sum = found.reduce((acc, r) => acc + r.best.priceVat * r.item.qty, 0);
+    return this.notifyManager(
+      `${head}\n\n${lines.join('\n')}\n\nИтого по этим позициям: ${money(sum)} ₸ с НДС.` +
+        (missing.length ? `\nЕщё без цены:\n${missing.join('\n')}` : '') +
+        (order.invoice ? `\n\n⚠️ Счёт ${order.invoice.number} уже выставлен — дополнение оформите отдельным КП.` : `\n\nОтветьте «ок ${order.number}» — дополню КП и отправлю клиенту.`),
+    );
+  }
+
+  // «ок <номер>» по черновику: цены поставщиков → в позиции заявки (как «закуп»), затем КП клиенту.
+  async applySupplierDraft(to, order) {
+    const { error } = this.editable(order.number);
+    if (error) return this.channel.text(to, error);
+    for (const d of order.supplierDraft) {
+      const item = order.items.find((i) => i.id === d.id);
+      if (!item) continue;
+      // Закуп с доставкой, с НДС — чтобы «цены <номер>» показывала закуп и наценку, а «закуп …» могла их поправить
+      const costVat = round2((d.costNet + d.delivery) * (1 + VAT_RATE));
+      Object.assign(item, {
+        price: d.price, priceVat: d.priceVat, inStock: false, leadDays: d.leadDays, source: 'supplier',
+        supplier: { name: d.supplier, costNet: d.costNet, delivery: d.delivery },
+        quote: { costVat, priceVat: d.priceVat, price: d.price, margin: round2(d.priceVat / costVat - 1), needsApproval: false },
+        ...(d.comment ? { note: d.comment } : {}),
+      });
+      delete item.priceFromKp;
+    }
+    const n = order.supplierDraft.length;
+    delete order.supplierDraft;
+    await this.sendKP(order);
+    return this.channel.text(to, `✅ КП по заявке №${order.number} дополнено (${n} поз. под заказ) и отправлено клиенту.`);
   }
 
   askBuyer(to, s, number, kpNumber) {

@@ -72,6 +72,26 @@ const MATCH_SYSTEM = [
   'Верни ровно по одной записи на каждую позицию.',
 ].join('\n');
 
+// Запрос к Claude с ответом строго по JSON Schema (structured outputs). Общий для спецификаций и ответов поставщиков.
+export async function askJson(client, model, system, content, schema) {
+  const response = await client.beta.messages.create({
+    model,
+    max_tokens: 16000,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+    system,
+    messages: [{ role: 'user', content }],
+  });
+  if (response.stop_reason === 'refusal') throw new Error('Модель отказалась обрабатывать документ');
+  if (response.stop_reason === 'max_tokens') throw new Error('Документ слишком большой для одного запроса');
+  const text = response.content
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text)
+    .join('');
+  return JSON.parse(text);
+}
+
 const MIME_IMAGE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 
 export class SpecReader {
@@ -80,23 +100,8 @@ export class SpecReader {
     this.model = model;
   }
 
-  async #json(system, content, schema) {
-    const response = await this.client.beta.messages.create({
-      model: this.model,
-      max_tokens: 16000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
-      system,
-      messages: [{ role: 'user', content }],
-    });
-    if (response.stop_reason === 'refusal') throw new Error('Модель отказалась обрабатывать документ');
-    if (response.stop_reason === 'max_tokens') throw new Error('Документ слишком большой для одного запроса');
-    const text = response.content
-      .filter((b) => b.type === 'text')
-      .map((b) => b.text)
-      .join('');
-    return JSON.parse(text);
+  #json(system, content, schema) {
+    return askJson(this.client, this.model, system, content, schema);
   }
 
   // files: [{ buffer, mime, filename }]; text — подпись клиента или текст из Excel.
