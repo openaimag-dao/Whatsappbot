@@ -71,10 +71,7 @@ async function orderFromEkt(say, sent) {
   await say({ replyId: `add:${row.id.slice(5)}` });
   await say({ text: '100' });
   await say({ replyId: 'checkout' });
-  await say({ text: 'Ерлан, ТОО Тест' });
-  await say({ text: 'Актобе' });
-  await say({ replyId: 'no_comment' });
-  await say({ replyId: 'confirm_order' });
+  await say({ text: 'ТОО Тест, Актобе' });
 }
 
 test('ekt.kz → заявка → КП в PDF → «Согласен» → счёт', async () => {

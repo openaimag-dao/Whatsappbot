@@ -45,11 +45,8 @@ test('сценарий: поиск → карточка → количество
   assert.match(sent.at(-1).body, /150 м/);
 
   await say({ replyId: 'checkout' });
-  await say({ text: 'Ерлан, ТОО Энерго' });
-  await say({ text: 'Алматы' });
-  await say({ replyId: 'no_comment' });
-  assert.ok(sent.at(-1).buttons.some((b) => b.id === 'confirm_order'));
-  await say({ replyId: 'confirm_order' });
+  assert.match(sent.at(-1).body, /одним сообщением/);
+  await say({ text: 'ТОО Энерго, Алматы' });
 
   assert.equal(store.data.orders.length, 1);
   const order = store.data.orders[0];

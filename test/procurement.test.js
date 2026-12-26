@@ -182,3 +182,18 @@ test('OfferReader: запрос к Claude со схемой и номера по
   assert.equal(r.supplier, 'ТОО Энергия');
   assert.equal(r.delivery, 5000);
 });
+
+test('список текстом → оформление одним сообщением → письма по позициям без цены', async () => {
+  const { bot, store, outbox, manager } = setup();
+  await manager('поставщик sales@rlnd.kz Разъединители КЗ; рлнд');
+  const say = (m) => bot.handle({ from: '77019998877', ...m });
+  await say({ text: 'Изолятор ШФ-20Г 40 шт\nРазъединитель РЛНД-10/1000 — 2 шт' });
+  await say({ replyId: 'checkout' });
+  await say({ text: 'ТОО Энерго, Шымкент' });
+  const order = store.data.orders.at(-1);
+  assert.equal(order.phone, '77019998877');
+  assert.equal(outbox.length, 1);
+  assert.equal(outbox[0].to, 'sales@rlnd.kz');
+  assert.match(outbox[0].text, /РЛНД-10\/1000 — 2 шт/);
+  assert.doesNotMatch(outbox[0].text, /ШФ-20Г/);
+});

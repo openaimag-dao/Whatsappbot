@@ -49,10 +49,7 @@ test('эмулятор: диалог и заявка, уведомление м�
   await say({ replyId: `add:${row.id.slice(5)}` });
   await say({ text: '100' });
   await say({ replyId: 'checkout' });
-  await say({ text: 'Тест' });
-  await say({ text: 'Шымкент' });
-  await say({ replyId: 'no_comment' });
-  r = await say({ replyId: 'confirm_order' });
+  r = await say({ text: 'Тест, Шымкент' });
 
   assert.ok(r.messages.some((m) => /Заявка|КП/.test(m.body ?? m.caption)));
   assert.ok(r.manager.length > 0, 'менеджер получил уведомление в эмуляторе');
