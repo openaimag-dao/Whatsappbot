@@ -154,6 +154,17 @@ export class SalesBot {
     if (id.startsWith('add:')) return this.askQuantity(from, s, id.slice(4));
 
     if (s.state === 'qty' && text) return this.addToCart(from, s, text);
+    if (s.state === 'checkout_quick' && text) {
+      const c = SalesBot.parseContact(text);
+      s.checkout = {
+        name: c.name || s.profileName || 'Клиент',
+        city: c.city || 'уточним',
+        comment: c.bin ? `БИН ${c.bin}` : '',
+        ...(c.bin ? { buyer: text.slice(0, 300) } : {}),
+      };
+      s.state = 'checkout_confirm';
+      return this.confirmOrder(from, s);
+    }
     if (s.state === 'checkout_name' && text) {
       s.checkout.name = text.slice(0, 150);
       s.state = 'checkout_city';
@@ -339,11 +350,29 @@ export class SalesBot {
     ]);
   }
 
+  // Оформление одним сообщением: «компания, город» (+ БИН — тогда счёт без отдельного запроса реквизитов).
   startCheckout(to, s) {
     if (!this.cartItems(s).length) return this.showCart(to, s);
     s.checkout = {};
-    s.state = 'checkout_name';
-    return this.channel.text(to, '📝 Оформляем заявку на коммерческое предложение.\nКак к вам обращаться? Укажите имя и компанию (ТОО/ИП), если покупаете для организации:');
+    s.state = 'checkout_quick';
+    return this.channel.buttons(
+      to,
+      '📝 Для КП напишите одним сообщением: *компания или имя, город доставки*.\nДобавьте БИН — счёт выставим сразу после «Согласен».\n\nНапример: «ТОО Энерго, Актобе, БИН 060340007296» или «Ерлан, самовывоз».',
+      [{ id: 'cancel_order', title: '❌ Отмена' }],
+    );
+  }
+
+  // «ТОО Энерго, Актобе, ул. Бурабай 139Б, БИН 060340007296» → { name, city, bin }
+  static parseContact(text) {
+    const bin = text.match(/(?<!\d)\d{12}(?!\d)/)?.[0] || '';
+    const rest = text
+      .replace(bin || '\u0000', '')
+      .replace(/(^|[\s,;])(БИН|ИИН)(?=[\s:№,]|$)[:\s№]*/gi, '$1')
+      .split(/\s*[,;\n]\s*/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const [name = '', ...place] = rest;
+    return { name: name.slice(0, 150), city: place.join(', ').slice(0, 200), bin };
   }
 
   showOrderSummary(to, s) {
@@ -384,6 +413,8 @@ export class SalesBot {
       }))),
       total: this.cartTotal(s),
       status: 'new',
+      // Реквизиты, указанные при оформлении (с БИН) — счёт по «Согласен» без лишнего вопроса
+      ...(s.checkout.buyer ? { buyerText: s.checkout.buyer } : {}),
     });
     const summary = this.cartText(s);
     s.cart = {};
@@ -631,6 +662,7 @@ export class SalesBot {
     s.state = 'invoice_buyer';
     s.invoiceOrder = order.number;
     s.invoiceKp = order.kp.number;
+    if (order.buyerText) return this.sendInvoice(to, s, order.buyerText);
     return this.channel.text(
       to,
       '🧾 Отлично! Для счёта пришлите реквизиты покупателя одним сообщением:\n*БИН/ИИН, название, адрес*\n\nНапример: «060340007296, ТОО «Энерго», г. Актобе, ул. Бурабай, 139Б».\nЕсли покупаете как физлицо — напишите ФИО и ИИН.',

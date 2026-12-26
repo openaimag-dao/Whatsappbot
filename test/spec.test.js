@@ -65,10 +65,7 @@ test('фото спецификации → позиции в заявке, не
 
   // Оформление: позиция без цены уходит в КП как «уточняем», найденные — с ценой
   await say({ replyId: 'checkout' });
-  await say({ text: 'Ерлан, ТОО Энерго' });
-  await say({ text: 'Шымкент' });
-  await say({ replyId: 'no_comment' });
-  await say({ replyId: 'confirm_order' });
+  await say({ text: 'ТОО Энерго, Шымкент' });
   const order = store.data.orders[0];
   assert.equal(order.items.length, 3);
   assert.equal(order.items.find((i) => i.source === 'spec').title, POSITIONS[2].name);

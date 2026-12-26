@@ -59,7 +59,7 @@ test('список текстом без Claude → заявка → КП → «
   assert.match(summary.body, /🔎 Разъединитель РЛНД-10\/1000 — 2 шт/);
   assert.ok(summary.buttons.some((b) => b.id === 'checkout'));
 
-  for (const m of [{ replyId: 'checkout' }, { text: 'Ерлан, ТОО Тест' }, { text: 'Шымкент' }, { replyId: 'no_comment' }, { replyId: 'confirm_order' }]) await say(m);
+  for (const m of [{ replyId: 'checkout' }, { text: 'ТОО Тест, Шымкент' }]) await say(m);
   const order = store.data.orders[0];
   assert.equal(order.items.length, 4);
   assert.equal(order.status, 'kp_sent');
@@ -93,4 +93,38 @@ test('Claude не ответил — разбор строк', async () => {
   const { sent, say } = setup({ spec });
   await say({ text: 'Изолятор ШФ-20Г 40 шт\nВВГнг 3х2,5 — 200 м' });
   assert.match(sent.at(-1).body, /Разобрал заявку: \*2\* поз\.[\s\S]*Есть у нас \(2\)/);
+});
+
+test('оформление одним сообщением: компания, город, БИН', () => {
+  assert.deepEqual(SalesBot.parseContact('ТОО «Энерго», Актобе, ул. Бурабай 139Б, БИН 060340007296'), { name: 'ТОО «Энерго»', city: 'Актобе, ул. Бурабай 139Б', bin: '060340007296' });
+  assert.deepEqual(SalesBot.parseContact('Ерлан, самовывоз'), { name: 'Ерлан', city: 'самовывоз', bin: '' });
+  assert.deepEqual(SalesBot.parseContact('060340007296 ТОО Энерго\nШымкент'), { name: 'ТОО Энерго', city: 'Шымкент', bin: '060340007296' });
+});
+
+test('список → «Получить КП» → одно сообщение с БИН → КП → «Согласен» → счёт без вопроса о реквизитах', async () => {
+  const { store, sent, say } = setup();
+  await say({ text: 'Изолятор ШФ-20Г 40 шт\nВВГнг 3х2,5 — 200 м' });
+  await say({ replyId: 'checkout' });
+  await say({ text: 'ТОО «Энерго», Актобе, БИН 060340007296' });
+  const order = store.data.orders[0];
+  assert.equal(order.name, 'ТОО «Энерго»');
+  assert.equal(order.city, 'Актобе');
+  assert.equal(order.status, 'kp_sent');
+  const offer = sent.findLast((m) => m.to === PHONE && m.type === 'buttons');
+  await say({ replyId: offer.buttons[0].id });
+  assert.equal(order.status, 'invoice_sent');
+  assert.equal(order.buyer.text, 'БИН 060340007296, ТОО «Энерго», Актобе');
+  assert.ok(!sent.some((m) => m.to === PHONE && /пришлите реквизиты/.test(m.body || '')), 'реквизиты не спрашиваем');
+});
+
+test('без БИН: после «Согласен» бот просит реквизиты', async () => {
+  const { store, sent, say } = setup();
+  await say({ text: 'Изолятор ШФ-20Г 40 шт' });
+  await say({ replyId: 'checkout' });
+  await say({ text: 'Ерлан' });
+  const order = store.data.orders[0];
+  assert.equal(order.city, 'уточним');
+  const offer = sent.findLast((m) => m.to === PHONE && m.type === 'buttons');
+  await say({ replyId: offer.buttons[0].id });
+  assert.match(sent.at(-1).body, /пришлите реквизиты/);
 });
