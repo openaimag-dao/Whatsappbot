@@ -476,7 +476,8 @@ export class SalesBot {
     return order.items
       .filter((i) => i.priceVat > 0)
       .map((i) => ({
-        title: i.title,
+        // Замена должна быть видна в КП и счёте: «… (аналог для «РЛНД-10/400 У1»)»
+        title: /^аналог для «/.test(i.note || '') ? `${i.title} (${i.note.match(/^аналог для «.+?»/)[0]})` : i.title,
         code: i.sku || '',
         qty: i.qty,
         unit: i.unit,
@@ -1046,20 +1047,25 @@ export class SalesBot {
       }
     });
 
+    // Товар каталога без цены в КП не попадает — показываем его среди «уточним», а не «есть у нас».
     const priced = found.filter((f) => f.product.price > 0);
+    const unpriced = found.filter((f) => !(f.product.price > 0));
     const sum = priced.reduce((acc, f) => acc + f.product.price * f.qty, 0);
-    const foundLines = found.map(
-      (f) => `✅ ${f.product.title} — ${f.qty} ${f.product.unit}${f.product.price > 0 ? `, ${this.price(f.product)}` : ', цена по запросу'}${f.kind === 'analog' ? ' (аналог)' : ''}`,
+    const foundLines = priced.map(
+      (f) => `✅ ${f.product.title} — ${f.qty} ${f.product.unit}, ${this.price(f.product)}${f.kind === 'analog' ? `\n   ↔️ аналог для «${f.p.name}»` : ''}`,
     );
-    const missingLines = missing.map((m) => `🔎 ${m.p.name} — ${m.p.qty} ${m.p.unit}${m.comment?.startsWith('уточните') ? `\n   ❔ ${m.comment}` : ''}`);
+    const missingLines = [
+      ...unpriced.map((f) => `🔎 ${f.product.title} — ${f.qty} ${f.product.unit} (есть в каталоге, цену уточним)`),
+      ...missing.map((m) => `🔎 ${m.p.name} — ${m.p.qty} ${m.p.unit}${m.comment?.startsWith('уточните') ? `\n   ❔ ${m.comment}` : ''}`),
+    ];
     const text =
       `📋 Разобрал ${what}: *${positions.length}* поз.\n\n` +
-      (found.length ? `*Есть у нас (${found.length}):*\n${foundLines.join('\n')}\n\n` : '') +
-      (missing.length ? `*Уточним у поставщиков (${missing.length}):*\n${missingLines.join('\n')}\n\n` : '') +
+      (foundLines.length ? `*Есть у нас (${foundLines.length}):*\n${foundLines.join('\n')}\n\n` : '') +
+      (missingLines.length ? `*Уточним у поставщиков (${missingLines.length}):*\n${missingLines.join('\n')}\n\n` : '') +
       (sum > 0 ? `Ориентировочно по найденным: *${formatPrice(sum, this.shop.currency)}* без НДС.\n` : '') +
       (extracted.note ? `\n⚠️ ${extracted.note}\n` : '') +
       '\nВсё верно? Нажмите «Получить КП» — пришлём коммерческое предложение' +
-      (missing.length ? ', а остальные позиции дополним после ответа поставщиков.' : '.');
+      (missingLines.length ? ', а остальные позиции дополним после ответа поставщиков.' : '.');
     await this.buttonsLong(to, text, [
       { id: 'checkout', title: '📄 Получить КП' },
       { id: 'cart', title: '📝 Заявка' },

@@ -160,3 +160,30 @@ test('БИН в заявке запоминается: компания и го�
   assert.equal(order.status, 'invoice_sent');
   assert.equal(order.buyer.text, 'БИН 060340007296, ТОО Энерго, Шымкент');
 });
+
+test('спецификация: аналог помечен клиенту и в КП, товар каталога без цены — в «уточним»', async () => {
+  const noPrice = catalog.search('Трансформатор ТМГ-400/10/0,4У1', 3).items.find((p) => !(p.price > 0));
+  const rlnd = catalog.search('Разъединитель РЛНД-10/400А с приводом', 1).items[0];
+  const spec = {
+    extract: async () => ({
+      positions: [
+        { name: 'Разъединитель РЛНД-10/400 У1', query: 'Разъединитель РЛНД-10/400', codes: [], qty: 3, unit: 'шт' },
+        { name: 'Трансформатор ТМГ-400/10/0,4', query: 'Трансформатор ТМГ-400/10/0,4', codes: [], qty: 1, unit: 'шт' },
+      ],
+      note: '',
+    }),
+    match: async () => [
+      { productId: rlnd.id, kind: 'analog', comment: 'с приводом ПРНЗ' },
+      { productId: noPrice.id, kind: 'exact', comment: '' },
+    ],
+  };
+  const { store, sent, say } = setup({ spec });
+  await say({ media: [{ buffer: Buffer.from([0xff, 0xd8, 0xff]), mime: 'image/jpeg', filename: 'a.jpg' }] });
+  const summary = sent.find((m) => /Разобрал спецификацию/.test(m.body || '')).body;
+  assert.match(summary, /Есть у нас \(1\):\*\n✅ Разъединитель РЛНД-10\/400А[^\n]*\n   ↔️ аналог для «Разъединитель РЛНД-10\/400 У1»/);
+  assert.match(summary, /Уточним у поставщиков \(1\):\*\n🔎 [^\n]*ТМГ[^\n]*\(есть в каталоге, цену уточним\)/);
+  await say({ replyId: 'checkout' });
+  await say({ text: 'ТОО Тест, Шымкент' });
+  const line = store.data.orders[0].kp.lines[0];
+  assert.match(line.title, /^Разъединитель РЛНД-10\/400А.* \(аналог для «Разъединитель РЛНД-10\/400 У1»\)$/);
+});
