@@ -4,7 +4,7 @@ import { buildEsfDraft, longDate, renderInvoice, renderKP, renderWaybill, totals
 import { money, round2, VAT_RATE } from './money.js';
 import { convertQty, excelToText } from './spec.js';
 import { Procurement } from './procurement.js';
-import { looksLikeRequest, parseRequestText } from './request.js';
+import { findBin, looksLikeRequest, parseRequestText } from './request.js';
 
 const MENU_WORDS = ['меню', 'menu', 'start', 'старт', 'привет', 'здравствуйте', 'сәлем', 'салем', 'hi', 'hello', '/start'];
 const MAX_HISTORY = 12;
@@ -165,11 +165,17 @@ export class SalesBot {
     if (s.state === 'qty' && text) return this.addToCart(from, s, text);
     if (s.state === 'checkout_quick' && text) {
       const c = SalesBot.parseContact(text);
+      let buyerText = text;
+      if (!c.bin && s.requestBin) {
+        c.bin = s.requestBin;
+        buyerText = `БИН ${c.bin}, ${text}`;
+      }
+      delete s.requestBin;
       s.checkout = {
         name: c.name || s.profileName || 'Клиент',
         city: c.city || 'уточним',
         comment: c.bin ? `БИН ${c.bin}` : '',
-        ...(c.bin ? { buyer: text.slice(0, 300) } : {}),
+        ...(c.bin ? { buyer: buyerText.slice(0, 300) } : {}),
       };
       s.state = 'checkout_confirm';
       return this.confirmOrder(from, s);
@@ -366,7 +372,9 @@ export class SalesBot {
     s.state = 'checkout_quick';
     return this.channel.buttons(
       to,
-      '📝 Для КП напишите одним сообщением: *компания или имя, город доставки*.\nДобавьте БИН — счёт выставим сразу после «Согласен».\n\nНапример: «ТОО Энерго, Актобе, БИН 060340007296» или «Ерлан, самовывоз».',
+      s.requestBin
+        ? `📝 БИН ${s.requestBin} записал. Напишите одним сообщением: *компания, город доставки*.\n\nНапример: «ТОО Энерго, Актобе» или «ТОО Энерго, самовывоз».`
+        : '📝 Для КП напишите одним сообщением: *компания или имя, город доставки*.\nДобавьте БИН — счёт выставим сразу после «Согласен».\n\nНапример: «ТОО Энерго, Актобе, БИН 060340007296» или «Ерлан, самовывоз».',
       [{ id: 'cancel_order', title: '❌ Отмена' }],
     );
   }
@@ -996,6 +1004,9 @@ export class SalesBot {
 
   // Заявка текстом. С Claude — разбор моделью (понимает любой формат), без него или при ошибке — разбор строк.
   async textRequest(to, s, text) {
+    // БИН в заявке («… 50шт, БИН 060340007296 ТОО Энерго») — для счёта, чтобы не спрашивать ещё раз
+    const bin = findBin(text);
+    if (bin) s.requestBin = bin;
     let extracted = null;
     if (this.spec) {
       try {
