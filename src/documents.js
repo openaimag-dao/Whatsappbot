@@ -343,17 +343,18 @@ export async function renderWaybill(wb, company) {
     L,
     y + 6,
     [
-      { title: '№', width: 22, align: 'center' },
-      { title: 'Наименование', width: 165 },
-      { title: 'Ед.', width: 30, align: 'center' },
-      { title: 'Кол-во', width: 50, align: 'right' },
-      { title: 'Цена без НДС', width: 64, align: 'right' },
-      { title: 'Сумма без НДС', width: 64, align: 'right' },
-      { title: `НДС ${Math.round(VAT_RATE * 100)}%`, width: 55, align: 'right' },
-      { title: 'Сумма с НДС', width: 65, align: 'right' },
+      // Колонки сумм — под миллионы без переноса («490 261 000,00»)
+      { title: '№', width: 20, align: 'center' },
+      { title: 'Наименование', width: 130 },
+      { title: 'Ед.', width: 26, align: 'center' },
+      { title: 'Кол-во', width: 44, align: 'right' },
+      { title: 'Цена без НДС', width: 70, align: 'right' },
+      { title: 'Сумма без НДС', width: 76, align: 'right' },
+      { title: `НДС ${Math.round(VAT_RATE * 100)}%`, width: 66, align: 'right' },
+      { title: 'Сумма с НДС', width: 83, align: 'right' },
     ],
     rows.map((r, i) => [String(i + 1), r.title, r.unit, qty(r.qty), money(r.priceNet), money(r.net), money(r.vat), money(r.total)]),
-    { border: true, headFill: null, size: 8 },
+    { border: true, headFill: null, size: 7.5 },
   );
 
   const t = totals(wb.lines);
@@ -430,10 +431,10 @@ export async function renderInvoice(inv, company) {
     [
       { title: '№', width: 26 },
       { title: 'Наименование', width: 233 },
-      { title: 'Кол-во', width: 62 },
+      { title: 'Кол-во', width: 62, align: 'right' },
       { title: 'Ед.', width: 34 },
-      { title: 'Цена', width: 70 },
-      { title: 'Сумма', width: 90 },
+      { title: 'Цена', width: 70, align: 'right' },
+      { title: 'Сумма', width: 90, align: 'right' },
     ],
     inv.lines.map((l, i) => [String(i + 1), l.code ? `${l.title} (${l.code})` : l.title, qty(l.qty), l.unit, money(l.priceVat), money(round2(l.qty * l.priceVat))]),
     { border: true, headFill: null, size: 8.5 },
@@ -448,7 +449,7 @@ export async function renderInvoice(inv, company) {
   doc.font('B').fontSize(10.5).fillColor(INK);
   doc.text('Итого:', L + 250, y, { width: 135, align: 'right' }).text(money(t.total), L + 395, y, { width: 120, align: 'right' });
   y += 17;
-  doc.text('В том числе НДС:', L + 150, y, { width: 235, align: 'right' }).text(money(t.vat), L + 395, y, { width: 120, align: 'right' });
+  doc.text(`В том числе НДС ${Math.round(VAT_RATE * 100)}%:`, L + 150, y, { width: 235, align: 'right' }).text(money(t.vat), L + 395, y, { width: 120, align: 'right' });
   y += 28;
   doc.font('R').fontSize(9).text(`Всего наименований ${inv.lines.length}, на сумму ${money(t.total)} KZT`, L, y);
   y += 18;
