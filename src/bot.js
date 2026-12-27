@@ -855,7 +855,9 @@ export class SalesBot {
       .replace(/^[\s,;:.-]+|[\s,;:-]+$/g, '')
       .replace(/\s*,\s*(,\s*)+/g, ', ')
       .slice(0, 300);
-    const buyer = { bin, text: bin ? `БИН ${bin}, ${rest}` : rest };
+    // Физлицо пишет ИИН — в счёте тоже «ИИН», а не «БИН»
+    const idLabel = /(^|[^а-яё])ИИН/i.test(text) && !/(^|[^а-яё])БИН/i.test(text) ? 'ИИН' : 'БИН';
+    const buyer = { bin, text: bin ? `${idLabel} ${bin}, ${rest}` : rest };
     const date = this.now();
     const { mmdd, nn } = this.store.next('invoice', date);
     const number = `${mmdd}-${nn}`;

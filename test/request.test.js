@@ -187,3 +187,14 @@ test('спецификация: аналог помечен клиенту и в
   const line = store.data.orders[0].kp.lines[0];
   assert.match(line.title, /^Разъединитель РЛНД-10\/400А.* \(аналог для «Разъединитель РЛНД-10\/400 У1»\)$/);
 });
+
+test('счёт физлицу: «ИИН» в реквизитах покупателя, а не «БИН»', async () => {
+  const { store, sent, say } = setup();
+  await say({ text: 'Изолятор ШФ-20Г 4 шт' });
+  await say({ replyId: 'checkout' });
+  await say({ text: 'Иванов Иван, самовывоз' });
+  const offer = sent.findLast((m) => m.to === PHONE && m.type === 'buttons');
+  await say({ replyId: offer.buttons[0].id });
+  await say({ text: 'Иванов Иван Иванович, ИИН 890101300123' });
+  assert.equal(store.data.orders[0].buyer.text, 'ИИН 890101300123, Иванов Иван Иванович');
+});
