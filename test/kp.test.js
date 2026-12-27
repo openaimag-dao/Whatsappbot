@@ -270,3 +270,24 @@ test('клиент не может менять цены командами ме
   await say({ text: `цена ${store.data.orders[0].number} 1 1` });
   assert.equal(store.data.orders[0].items[0].priceVat, 1277);
 });
+
+test('точность цены: ekt.kz «под заказ», целые тенге, дата цен каталога', async () => {
+  const { SalesBot } = await import('../src/bot.js');
+  const { Store } = await import('../src/store.js');
+  const sent = [];
+  const channel = { text: async (to, body) => sent.push({ to, body }), buttons: async (to, body) => sent.push({ to, body }), list: async () => {}, document: async () => {} };
+  const store = new Store(null);
+  const bot = new SalesBot({ channel, store, catalog, shop, company: { ...config.sellers.bereke, stampPath: '' }, now: () => new Date('2026-12-27T10:00:00Z'), logger: { error() {} } });
+  // ekt.kz: «Под заказ» на сайте → не «в наличии»
+  const onOrder = ektItems.find((i) => i.onOrder && i.price > 0) ?? { ...ektItems[0], onOrder: true };
+  const saved = bot.saveEkt({ ...onOrder, quote: priceFromEkt(onOrder, pricing) });
+  assert.equal(saved.inStock, false);
+  assert.equal(bot.saveEkt({ ...ektItems[0], onOrder: false, quote: priceFromEkt(ektItems[0], pricing) }).inStock, true);
+  // Цена с НДС за единицу — целые тенге: 839 × 1.16 = 973.24 → 973
+  assert.equal(bot.priceVat({ price: 839 }), 973);
+  assert.equal(bot.priceVat({ price: 100, priceVat: 116 }), 116);
+  // Дата цен каталога в уведомлении менеджеру
+  const note = bot.catalogNote({ items: [{ source: 'catalog', priceVat: 973 }] });
+  assert.match(note, /⚠️ Цены каталога от 16\.10\.2026 \(\d+ дн\. назад\)/);
+  assert.equal(bot.catalogNote({ items: [{ source: 'ekt', priceVat: 1277 }] }), '');
+});

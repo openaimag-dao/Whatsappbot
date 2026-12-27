@@ -70,8 +70,9 @@ export class SalesBot {
   }
 
   // Цена за единицу с НДС для КП и счёта
+  // Цена с НДС за единицу — в целых тенге (НДС «в том числе» в итогах считается точно, до тиына).
   priceVat(p) {
-    return p.priceVat ?? round2(p.price * (1 + VAT_RATE));
+    return p.priceVat ?? Math.round(p.price * (1 + VAT_RATE));
   }
 
   price(p) {
@@ -429,7 +430,7 @@ export class SalesBot {
     s.cartNotes = {};
     s.checkout = {};
     s.state = 'idle';
-    const contact = `👤 ${order.name}\n📍 ${order.city}\n📞 +${to}${order.comment ? `\n💬 ${order.comment}` : ''}` + this.quotedNote(order);
+    const contact = `👤 ${order.name}\n📍 ${order.city}\n📞 +${to}${order.comment ? `\n💬 ${order.comment}` : ''}` + this.quotedNote(order) + this.catalogNote(order);
     const priced = order.items.filter((i) => i.priceVat > 0);
     const risky = order.items.filter((i) => i.quote?.needsApproval);
 
@@ -560,6 +561,15 @@ export class SalesBot {
     return items;
   }
 
+  // Возраст цен каталога: менеджер видит, от какого числа цена (старше 7 дней — с предупреждением).
+  catalogNote(order) {
+    const at = this.catalog.importedAt;
+    if (!at || !order.items.some((i) => i.source === 'catalog' && i.priceVat > 0)) return '';
+    const days = Math.floor((this.now() - at) / (24 * 3600 * 1000));
+    const date = at.toLocaleDateString('ru-RU', { timeZone: 'Asia/Almaty' });
+    return days > 7 ? `\n\n⚠️ Цены каталога от ${date} (${days} дн. назад) — проверьте актуальность.` : `\n\nЦены каталога от ${date}.`;
+  }
+
   quotedNote(order) {
     const used = order.items.filter((i) => i.priceFromKp);
     if (!used.length) return '';
@@ -635,7 +645,7 @@ export class SalesBot {
       }
       const value = parsed.noVat ? round2(parsed.value * (1 + VAT_RATE)) : parsed.value;
       const costVat = m[1] === 'закуп' ? value : item.quote?.costVat;
-      item.priceVat = m[1] === 'закуп' ? round2(value * (1 + (parsed.markup ?? this.defaultMarkup))) : value;
+      item.priceVat = m[1] === 'закуп' ? Math.round(value * (1 + (parsed.markup ?? this.defaultMarkup))) : value;
       item.price = round2(item.priceVat / (1 + VAT_RATE));
       delete item.priceFromKp;
       if (costVat > 0) {
@@ -775,7 +785,7 @@ export class SalesBot {
     const pct = (x) => `${Math.round(x * 100)}%`;
     const lines = found.map((r) => {
       const b = r.best;
-      return `• ${r.item.title} — ${r.item.qty} ${r.item.unit}\n  ${b.supplier}${r.offers > 1 ? ` (лучшее из ${r.offers})` : ''}: закупка ${money(b.costNet)} без НДС + доставка ${money(b.delivery)}, наценка ${pct(b.margin)} → *${money(b.priceVat)} ₸* с НДС, ${b.leadDays ? `${b.leadDays} дн.` : 'со склада'}${b.comment ? `\n  ℹ️ ${b.comment}` : ''}`;
+      return `• ${r.item.title} — ${r.item.qty} ${r.item.unit}\n  ${b.supplier}${r.offers > 1 ? ` (лучшее из ${r.offers})` : ''}: закупка ${money(b.costNet)} без НДС + доставка ${money(b.delivery)}, наценка ${pct(b.margin)} → *${money(b.priceVat)} ₸* с НДС, ${b.leadDays ? `${b.leadDays} дн.` : 'со склада'}${b.comment ? `\n  ℹ️ ${b.comment}` : ''}${b.assumed?.length ? `\n  ⚠️ ${b.assumed.join('; ')}` : ''}`;
     });
     const missing = rows.filter((r) => !r.best).map((r) => `• ${r.item.title}`);
     const sum = found.reduce((acc, r) => acc + r.best.priceVat * r.item.qty, 0);
@@ -1174,7 +1184,8 @@ export class SalesBot {
       unit: it.unit,
       price: it.quote.price,
       priceVat: it.quote.priceVat,
-      inStock: true,
+      // «Под заказ» на ekt.kz — и в КП «под заказ», а не «в наличии»
+      inStock: !it.onOrder,
       url: it.url,
       params: [],
       quote: it.quote,
