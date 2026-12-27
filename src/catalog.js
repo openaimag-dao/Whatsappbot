@@ -32,6 +32,8 @@ export function loadCatalog(path) {
     categories,
     products,
     size: data.products.length,
+    // Когда цены загружены с aimag.kz (scripts/import-aimag.js)
+    importedAt: data.importedAt ? new Date(data.importedAt) : null,
     byCategory: (categoryId) => data.products.filter((p) => p.category === categoryId),
     category: (id) => categories.find((c) => c.id === id),
 

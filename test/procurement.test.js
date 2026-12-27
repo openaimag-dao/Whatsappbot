@@ -167,8 +167,8 @@ test('OfferReader: запрос к Claude со схемой и номера по
         create: async (r) => {
           req = r;
           const out = { supplier_name: 'ТОО Энергия', delivery_cost: 5000, currency: 'KZT', items: [
-            { position: 1, price: 200000, price_includes_vat: true, unit: 'шт', available: true, lead_days: 7, comment: '' },
-            { position: 9, price: 1, price_includes_vat: true, unit: 'шт', available: true, lead_days: 0, comment: 'лишняя' },
+            { position: 1, price: 200000, vat: 'not_stated', unit: 'шт', available: true, lead_days: 7, comment: '' },
+            { position: 9, price: 1, vat: 'with', unit: 'шт', available: true, lead_days: 0, comment: 'лишняя' },
           ] };
           return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(out) }] };
         },
@@ -178,7 +178,7 @@ test('OfferReader: запрос к Claude со схемой и номера по
   const r = await new OfferReader({ model: 'claude-opus-5-5', client }).read([{ title: 'РЛНД-10/1000', qty: 2, unit: 'шт' }], 'Цена 200 000 с НДС, 7 дней');
   assert.equal(req.output_config.format.type, 'json_schema');
   assert.match(req.messages[0].content[0].text, /1\. РЛНД-10\/1000 — 2 шт[\s\S]*Цена 200 000/);
-  assert.deepEqual(r.items, [{ index: 0, price: 200000, vatIncluded: true, unit: 'шт', available: true, leadDays: 7, comment: '' }]);
+  assert.deepEqual(r.items, [{ index: 0, price: 200000, vatIncluded: true, vatStated: false, unit: 'шт', available: true, leadDays: 7, comment: '' }]);
   assert.equal(r.supplier, 'ТОО Энергия');
   assert.equal(r.delivery, 5000);
 });
@@ -196,4 +196,15 @@ test('список текстом → оформление одним сообщ
   assert.equal(outbox[0].to, 'sales@rlnd.kz');
   assert.match(outbox[0].text, /РЛНД-10\/1000 — 2 шт/);
   assert.doesNotMatch(outbox[0].text, /ШФ-20Г/);
+});
+
+test('черновик показывает допущения: НДС не указан, доставка не названа', async () => {
+  const { sent, order, manager } = setup({ withMail: false });
+  await manager(`ответ ${order.number} ${offer('ТОО Энергия', 200000, { vatStated: false })}`);
+  assert.match(sent.at(-1).body, /⚠️ НДС не указан — считаю, что цена с НДС; доставка не названа — 5% от закупа/);
+  await manager(`ответ ${order.number} ${JSON.stringify({ supplier: 'ТОО Свет', delivery: 11600, currency: 'KZT', items: [{ index: 0, price: 150000, vatIncluded: false, vatStated: true, unit: 'шт', available: true, leadDays: 3, comment: '' }] })}`);
+  const body = sent.at(-1).body;
+  assert.match(body, /ТОО Свет \(лучшее из 2\)/);
+  assert.match(body, /доставка 5 000,00/); // 11 600 с НДС на 2 шт → 10 000 без НДС → 5 000 на шт
+  assert.doesNotMatch(body.split('ТОО Свет')[1].split('\n•')[0], /⚠️/);
 });

@@ -20,13 +20,13 @@ const OFFER_SCHEMA = {
         properties: {
           position: { type: 'integer', description: 'Номер позиции из запроса' },
           price: { type: 'number', description: 'Цена за единицу из запроса в тенге; 0, если цены нет' },
-          price_includes_vat: { type: 'boolean', description: 'true, если цена с НДС (или НДС не упомянут — для КЗ обычно с НДС)' },
+          vat: { type: 'string', enum: ['with', 'without', 'not_stated'], description: 'Цена с НДС, без НДС или про НДС в ответе ничего не сказано' },
           unit: { type: 'string', description: 'Единица, к которой относится цена (шт, м, км…)' },
           available: { type: 'boolean', description: 'Есть в наличии или может поставить' },
           lead_days: { type: 'integer', description: 'Срок поставки в календарных днях; 0 — со склада сразу' },
           comment: { type: 'string', description: 'Аналог, мин. партия, кратность и т.п.; пусто, если нечего добавить' },
         },
-        required: ['position', 'price', 'price_includes_vat', 'unit', 'available', 'lead_days', 'comment'],
+        required: ['position', 'price', 'vat', 'unit', 'available', 'lead_days', 'comment'],
         additionalProperties: false,
       },
     },
@@ -62,7 +62,7 @@ export class OfferReader {
       currency: r.currency,
       items: r.items
         .filter((x) => x.position >= 1 && x.position <= items.length)
-        .map((x) => ({ index: x.position - 1, price: x.price, vatIncluded: x.price_includes_vat, unit: x.unit, available: x.available, leadDays: x.lead_days, comment: x.comment })),
+        .map((x) => ({ index: x.position - 1, price: x.price, vatIncluded: x.vat !== 'without', vatStated: x.vat !== 'not_stated', unit: x.unit, available: x.available, leadDays: x.lead_days, comment: x.comment })),
     };
   }
 }
@@ -247,7 +247,12 @@ export class Procurement {
         // Доставка из ответа делится на позиции пропорционально стоимости
         const deliveryShare = offer.delivery > 0 && totalCost > 0 ? offer.delivery / (1 + VAT_RATE) * ((x.price * item.qty) / totalCost) : null;
         const p = priceFromSupplier({ price: x.price, vatIncluded: x.vatIncluded, qty: item.qty, deliveryShare }, this.pricing);
-        options.push({ supplier: offer.supplier, ...p, leadDays: x.leadDays, comment: x.comment });
+        // Допущения расчёта — менеджер видит их в черновике
+        const assumed = [
+          x.vatStated === false ? 'НДС не указан — считаю, что цена с НДС' : '',
+          deliveryShare == null ? `доставка не названа — ${Math.round(this.pricing.deliveryPct * 100)}% от закупа` : '',
+        ].filter(Boolean);
+        options.push({ supplier: offer.supplier, ...p, leadDays: x.leadDays, comment: x.comment, assumed });
       }
       options.sort((a, b) => a.landed - b.landed || a.leadDays - b.leadDays);
       return { item, best: options[0] || null, offers: options.length };
