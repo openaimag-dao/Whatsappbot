@@ -291,3 +291,25 @@ test('точность цены: ekt.kz «под заказ», целые тен
   assert.match(note, /⚠️ Цены каталога от 16\.10\.2026 \(\d+ дн\. назад\)/);
   assert.equal(bot.catalogNote({ items: [{ source: 'ekt', priceVat: 1277 }] }), '');
 });
+
+test('менеджер: «заявки», «ок» без номера, справка вместо поиска, опечатка «оплочено»', async () => {
+  const { store, sent, say } = setup();
+  await orderFromEkt(say, sent);
+  const order = store.data.orders[0];
+  const mgr = (text) => say({ text }, shop.managerPhone);
+  await mgr('заявки');
+  assert.match(sent.at(-1).body, new RegExp(`Открытые заявки \\(1\\):\\n№${order.number} .* — КП у клиента`));
+  await mgr('ок');
+  assert.match(sent.at(-1).body, /Укажите номер заявки, например «ок 1023»/);
+  await mgr('как дела');
+  assert.match(sent.at(-1).body, /Не понял команду «как дела»\. Команды менеджера:/);
+  await mgr('привет');
+  assert.match(sent.at(-1).body, /^Команды менеджера:/);
+  await mgr(`цена ${order.number} 1 сто`);
+  assert.match(sent.at(-1).body, /Пример: «цена 1023 2 1500»/);
+  const offer = sent.findLast((m) => m.to === PHONE && m.type === 'buttons');
+  await say({ replyId: offer.buttons[0].id });
+  await say({ text: 'БИН 060340007296, ТОО «Тест», г. Актобе' });
+  await mgr(`оплочено ${order.number}`);
+  assert.equal(order.status, 'paid');
+});

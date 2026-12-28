@@ -104,7 +104,7 @@ export class SalesBot {
       const sm = lower.match(/^(береке|bereke|аймаг|aimag)\s*№?\s*(\d{3,})/);
       if (sm) return this.setSeller(from, Number(sm[2]), /^(береке|bereke)$/.test(sm[1]) ? 'bereke' : 'aimag');
       // После оплаты: «оплачено 1023» → накладная PDF + черновик ЭСФ менеджеру
-      const paid = lower.match(/^оплач\S*\s*№?\s*(\d{3,})/);
+      const paid = lower.match(/^(?:оплач|оплоч|оплат)\S*\s*№?\s*(\d{3,})/);
       if (paid) return this.markPaid(from, Number(paid[1]));
       // Цены по заявке: «цены 1023», «цена 1023 2 1500», «закуп 1023 2 1200 15%», затем «кп 1023»
       const show = lower.match(/^цены\s*№?\s*(\d{3,})$/);
@@ -116,6 +116,12 @@ export class SalesBot {
         const handled = await this.supplierCommand(from, text, lower);
         if (handled !== false) return handled;
       }
+      if (/^(заявки|список|открытые)$/.test(lower)) return this.listOrders(from);
+      // Команда без номера заявки: «ок», «кп», «оплачено», «цены»
+      const bare = lower.match(/^(ок|ok|кп|цены|оплач\S*|оплоч\S*|запрос|почта?)$/);
+      if (bare && !/^почта$/.test(lower)) return this.channel.text(from, `Укажите номер заявки, например «${bare[1].startsWith('опл') ? 'оплачено' : bare[1]} 1023».\n\n${this.ordersText()}`);
+      // Любой другой текст от менеджера — не поиск по каталогу, а подсказка по командам
+      if (text && !id && !msg.media?.length) return this.managerHelp(from, MENU_WORDS.includes(lower) || /^(помощь|команды|help|\?)$/.test(lower) ? '' : text);
     }
 
     // Клиент общается с менеджером — бот молчит, пока не попросят меню.
@@ -621,6 +627,49 @@ export class SalesBot {
     return `${rows.join('\n')}\n*Итого с НДС: ${money(totals(this.docLines(order)).total)} ₸*`;
   }
 
+  // --- Менеджер: список заявок и подсказка по командам ---
+
+  static STATUS = {
+    new: 'нужны цены',
+    awaiting_approval: 'ждёт «ок»',
+    kp_sent: 'КП у клиента',
+    invoice_sent: 'счёт выставлен, ждём оплату',
+    paid: 'оплачено',
+  };
+
+  // Открытые заявки (не оплаченные), новые сверху.
+  ordersText(limit = 15) {
+    const open = this.store.data.orders.filter((o) => o.status !== 'paid').slice(-limit).reverse();
+    if (!open.length) return 'Открытых заявок нет.';
+    const rows = open.map((o) => {
+      const sum = o.kp?.total ?? totals(this.docLines(o)).total;
+      const draft = o.supplierDraft ? ', 📦 есть ответ поставщика' : '';
+      return `№${o.number} ${o.name || '+' + o.phone} — ${money(sum)} ₸ — ${SalesBot.STATUS[o.status] || o.status}${draft}`;
+    });
+    return `📋 Открытые заявки (${open.length}):\n${rows.join('\n')}`;
+  }
+
+  listOrders(to) {
+    return this.channel.text(to, `${this.ordersText()}\n\nПодробно: «цены <номер>».`);
+  }
+
+  managerHelp(to, unknown = '') {
+    return this.channel.text(
+      to,
+      (unknown ? `Не понял команду «${unknown.slice(0, 40)}». ` : '') +
+        'Команды менеджера:\n' +
+        '• «заявки» — открытые заявки\n' +
+        '• «цены 1023» — позиции, закуп, наценка\n' +
+        '• «цена 1023 2 1500» — цена с НДС для позиции 2\n' +
+        '• «закуп 1023 2 1200 20%» — закуп с НДС и наценка\n' +
+        '• «ок 1023» / «кп 1023» — отправить КП клиенту\n' +
+        '• «береке 1023» / «аймаг 1023» — сменить продавца\n' +
+        '• «оплачено 1023» — накладная и черновик ЭСФ\n' +
+        (this.procurement ? '• «ответ 1023 <текст>» — ответ поставщика; «поставщики», «почта»\n' : '') +
+        '\nПроверить бота как клиент — с другого номера или в эмуляторе.',
+    );
+  }
+
   // Заявка, в которой менеджер ещё может менять цены; иначе — текст отказа.
   editable(number) {
     const order = this.store.order(number);
@@ -643,7 +692,7 @@ export class SalesBot {
       const m = line.match(/^(цена|закуп)\s*№?\s*(\d{3,})\s+(\d{1,3})\s+(.+)$/);
       const parsed = m && parsePrice(m[4], m[1] === 'закуп');
       if (!parsed) {
-        errors.push(`Не понял: «${line}»`);
+        errors.push(`Не понял: «${line}». Пример: «цена 1023 2 1500» или «закуп 1023 2 1200 20%»`);
         continue;
       }
       const { order, error } = this.editable(Number(m[2]));
