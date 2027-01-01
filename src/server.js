@@ -1,7 +1,35 @@
+import pg from 'pg';
 import { config } from './config.js';
 import { createApp } from './app.js';
+import { FileArchive, PgArchive, PgStore } from './db.js';
 
-const { app, bot, catalog, assistant, ekt, procurement } = createApp(config);
+// Хранилище: PostgreSQL (DATABASE_URL) или файл data/db.json; архив документов — в базе или в папке.
+let store;
+let archive;
+let pool;
+if (config.databaseUrl) {
+  pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5 });
+  store = await PgStore.open(pool, { importFile: config.dbPath, backupDays: config.backupDays });
+  archive = new PgArchive(pool);
+  console.log(`База данных: PostgreSQL${store.imported ? ` (перенесены данные из ${store.imported})` : ''}. Заявок: ${store.data.orders.length}.`);
+} else {
+  archive = new FileArchive(config.archiveDir);
+  console.warn(`⚠️  DATABASE_URL не задан — заявки в файле ${config.dbPath}, документы в ${config.archiveDir}.`);
+}
+
+const { app, bot, catalog, assistant, ekt, procurement } = createApp(config, { ...(store ? { store } : {}), archive });
+
+// Остановка сервиса (деплой, перезапуск): дописать последние изменения в базу
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.once(sig, async () => {
+    try {
+      await store?.flushed();
+      await pool?.end();
+    } finally {
+      process.exit(0);
+    }
+  });
+}
 
 app.listen(config.port, () => {
   console.log(

@@ -108,6 +108,21 @@ npm run import
 Gmail: создайте OAuth-клиент в Google Cloud Console, включите Gmail API, получите refresh token со scope
 `gmail.modify` (например, через OAuth Playground) и задайте `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`.
 
+## Хранилище, архив документов, резервные копии
+
+- **PostgreSQL** (`DATABASE_URL`) — рекомендуется для работы. Бот хранит в базе состояние (сессии, заявки, счётчики номеров,
+  поставщики), заявки ещё и построчно в таблице `orders` (для выборок и отчётов), раз в сутки — копию в `bot_state_history`
+  (`BACKUP_DAYS`, 30 дней). При первом запуске с базой данные из `data/db.json` переносятся автоматически.
+  Бот рассчитан на один экземпляр сервиса.
+- **Без базы** — как раньше: файл `data/db.json`, архив — в папке `data/archive` (`ARCHIVE_DIR`).
+- **Архив документов**: каждое отправленное КП, счёт, накладная и черновик ЭСФ сохраняются (в базе — таблица `documents`).
+  Список: `GET /documents?token=<ADMIN_TOKEN>` (по заявке — `&order=1023`), файл: `GET /documents/<id>?token=<ADMIN_TOKEN>`.
+- **Восстановление из копии** (например, на 5 января):
+  ```sql
+  update bot_state set data = (select data from bot_state_history where day = '2027-01-05') where id = 1;
+  ```
+  затем перезапустить сервис.
+
 ## Заявки
 
 Заявки и сессии хранятся в `data/db.json`. Список заявок:
