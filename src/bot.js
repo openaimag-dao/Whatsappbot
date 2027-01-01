@@ -36,8 +36,10 @@ export class SalesBot {
     approveAll = false, defaultMarkup = 0.2,
     docs = { renderKP, renderInvoice, renderWaybill },
     spec = null, specBatchMs = 0, defer = (_key, fn) => fn(), source = 'whatsapp', now = () => new Date(), logger = console,
-    procurement = null,
+    procurement = null, archive = null,
   }) {
+    // Архив отправленных документов (src/db.js): КП, счёт, накладная, черновик ЭСФ
+    this.archive = archive;
     // Запросы цен у других поставщиков (письма, разбор ответов). null — выключено.
     this.procurement = procurement;
     this.channel = channel;
@@ -516,6 +518,7 @@ export class SalesBot {
     this.rememberPrices(order, number, date);
     order.status = 'kp_sent';
     const file = `${number}.pdf`;
+    await this.archiveDoc('kp', number, order, file, pdf);
     await this.channel.document(order.phone, pdf, file, `Коммерческое предложение ${number} по заявке №${order.number}`);
     await this.channel.buttons(
       order.phone,
@@ -917,6 +920,7 @@ export class SalesBot {
     order.invoice = { number, date: date.toISOString(), total };
     order.status = 'invoice_sent';
     const file = `Счет_${number}.pdf`;
+    await this.archiveDoc('invoice', number, order, file, pdf);
     await this.channel.document(to, pdf, file, `Счёт на оплату № ${number}`);
     await this.channel.text(
       to,
@@ -945,8 +949,11 @@ export class SalesBot {
     order.waybill = { number: wbNumber, date: date.toISOString() };
     order.esfDraft = esf;
     this.store.save?.();
+    const esfFile = Buffer.from(JSON.stringify(esf, null, 2));
+    await this.archiveDoc('waybill', wbNumber, order, `Накладная_${wbNumber}.pdf`, pdf);
+    await this.archiveDoc('esf', wbNumber, order, `ЭСФ_черновик_${wbNumber}.txt`, esfFile, 'text/plain');
     await this.channel.document(to, pdf, `Накладная_${wbNumber}.pdf`, `Накладная № ${wbNumber} по заявке №${number}`);
-    await this.channel.document(to, Buffer.from(JSON.stringify(esf, null, 2)), `ЭСФ_черновик_${wbNumber}.txt`, 'Черновик ЭСФ — данные для ИС ЭСФ', 'text/plain');
+    await this.channel.document(to, esfFile, `ЭСФ_черновик_${wbNumber}.txt`, 'Черновик ЭСФ — данные для ИС ЭСФ', 'text/plain');
     const warn = esf.warnings.length ? `\n⚠️ ${esf.warnings.join('; ')}` : '';
     return this.channel.text(
       to,
@@ -962,6 +969,17 @@ export class SalesBot {
         `Можно сразу прислать спецификацию (Excel/PDF) или список позиций.\nТелефон: ${this.shop.phone}\n\nЧтобы вернуться к боту, напишите «меню».`,
     );
     await this.notifyManager(`📞 Клиент +${to}${s.profileName ? ` (${s.profileName})` : ''} просит связаться с менеджером.`);
+  }
+
+  // Копия отправленного документа в архив. Сбой архива не мешает отправке клиенту — только в лог.
+  async archiveDoc(kind, number, order, filename, content, mime = 'application/pdf') {
+    if (!this.archive) return;
+    try {
+      const id = await this.archive.save({ kind, number, orderNumber: order.number, filename, mime, content });
+      (order.documents ??= []).push({ id: String(id), kind, number, filename });
+    } catch (err) {
+      this.log.error(`Архив (${filename}):`, err.message);
+    }
   }
 
   async notifyManagerDoc(pdf, filename, caption) {

@@ -69,6 +69,10 @@ export const config = {
     apiUrl: env.FIRECRAWL_API_URL || 'https://api.firecrawl.dev/v2/scrape',
   },
   dbPath: env.DB_PATH || new URL('../data/db.json', import.meta.url).pathname,
+  // PostgreSQL: заявки, состояние, ежедневные копии, архив документов. Без него — файл dbPath и архив в archiveDir.
+  databaseUrl: env.DATABASE_URL || '',
+  backupDays: Number(env.BACKUP_DAYS ?? 30),
+  archiveDir: env.ARCHIVE_DIR || new URL('../data/archive', import.meta.url).pathname,
   shopInfoPath: env.SHOP_INFO_PATH || new URL('../data/shop-info.md', import.meta.url).pathname,
   catalogPath: env.CATALOG_PATH || new URL('../data/catalog.json', import.meta.url).pathname,
 };

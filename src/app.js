@@ -35,7 +35,9 @@ export function createApp(config = defaultConfig, deps = {}) {
           shop: config.shop,
           pricing: config.procurement,
         });
-  const common = { store, catalog, assistant, ekt, spec, procurement, company: config.company, sellers: config.sellers, pricing: config.pricing, priceMemoryDays: config.priceMemoryDays, approveAll: config.approveAll, defaultMarkup: config.defaultMarkup, ...(deps.botOptions ?? {}) };
+  // Архив отправленных документов (PgArchive / FileArchive); в тестах — без архива
+  const archive = deps.archive ?? null;
+  const common = { store, catalog, assistant, ekt, spec, procurement, archive, company: config.company, sellers: config.sellers, pricing: config.pricing, priceMemoryDays: config.priceMemoryDays, approveAll: config.approveAll, defaultMarkup: config.defaultMarkup, ...(deps.botOptions ?? {}) };
 
   // Сообщения одного клиента обрабатываем строго по очереди.
   const queues = new Map();
@@ -153,5 +155,20 @@ export function createApp(config = defaultConfig, deps = {}) {
     res.json(store.data.orders),
   );
 
-  return { app, bot, simBot, sim, store, catalog, assistant, ekt, spec, procurement };
+  // Архив документов: GET /documents?token=…[&order=1023] — список, GET /documents/<id>?token=… — файл
+  const adminOnly = (req, res, next) => (config.adminToken ? next() : res.sendStatus(403));
+  app.get('/documents', adminOnly, requireAdmin, async (req, res) => {
+    if (!archive) return res.status(404).json({ error: 'архив не подключён' });
+    const order = req.query.order ? Number(req.query.order) : null;
+    res.json(await archive.list({ orderNumber: Number.isFinite(order) ? order : null, limit: Math.min(Number(req.query.limit) || 50, 500) }));
+  });
+  app.get('/documents/:id', adminOnly, requireAdmin, async (req, res) => {
+    const doc = archive && /^\d+$/.test(req.params.id) ? await archive.get(req.params.id) : null;
+    if (!doc) return res.sendStatus(404);
+    res.type(doc.mime);
+    res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(doc.filename)}`);
+    res.send(doc.content);
+  });
+
+  return { app, bot, simBot, sim, store, catalog, assistant, ekt, spec, procurement, archive };
 }
